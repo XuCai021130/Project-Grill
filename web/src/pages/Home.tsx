@@ -23,7 +23,7 @@ export function Home() {
           <h2>{latest.name}</h2>
           <p className="mt-1 text-[15px] text-ink2">{target(latest)}</p>
           <p className="mt-2.5">{describe(latest)}，更新于{formatTime(latest.updated_at)}。</p>
-          <div className="do"><Link className="btn main" to={`/p/${latest.id}`}>打开</Link></div>
+          <div className="do"><Link className="btn main" to={`/p/${latest.id}`}>{latest.has_report ? '看报告' : '打开'}</Link></div>
         </section>
       )}
       <section className="sheet">

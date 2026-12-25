@@ -11,8 +11,14 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import zipfile
 from dataclasses import dataclass, field
+
+# 解压的上限
+MAX_FILE_BYTES = 50 * 1024 * 1024
+MAX_UNZIP_BYTES = 500 * 1024 * 1024
+MAX_UNZIP_FILES = 20_000
 
 NOISE_DIRS = {
     ".git", ".idea", ".vscode", "node_modules", "__pycache__", ".venv", "venv", "env",
@@ -26,7 +32,7 @@ TEXT_EXT = {
     ".c", ".h", ".cc", ".cpp", ".hpp", ".m", ".swift", ".scala", ".lua", ".r", ".pl",
     ".sql", ".html", ".htm", ".css", ".scss", ".less", ".vue", ".svelte",
     ".md", ".markdown", ".txt", ".rst", ".adoc",
-    ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".env", ".example",
+    ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".example",     # 不读 .env，里面多半是密码
     ".xml", ".gradle", ".properties", ".proto", ".graphql", ".gql", ".sh", ".bat", ".ps1",
 }
 
@@ -72,26 +78,45 @@ class ScanResult:
     total_bytes: int = 0
 
 
+def _entry_name(info: zipfile.ZipInfo) -> str:
+    """压缩包里的路径。Windows 自带的压缩功能用 GBK 存中文名，又不做标记，Python 会读成乱码。"""
+    name = info.filename
+    if not info.flag_bits & 0x800:       # 没有标明是 UTF-8
+        try:
+            name = name.encode("cp437").decode("gbk")
+        except UnicodeError:
+            pass
+    return name.replace("\\", "/")
+
+
 def safe_extract_zip(zip_path: str, dest: str) -> str:
-    """解压并防 zip slip；若 zip 只有一个顶层目录，则返回该目录作为项目根。"""
+    """解压到 dest。压缩包是别人给的，不能信：
+
+    - 路径里有 ..、盘符或开头是 / 的不要，否则能把文件写到别的地方去
+    - 总大小和文件数有上限，防止很小的压缩包解出几十 GB
+    - 依赖、构建产物这些本来就不读的目录，直接不解压
+    """
     os.makedirs(dest, exist_ok=True)
+    total = count = 0
     with zipfile.ZipFile(zip_path) as zf:
         for info in zf.infolist():
-            name = info.filename
-            if name.startswith("/") or ".." in name.replace("\\", "/").split("/"):
+            parts = [p for p in _entry_name(info).split("/") if p not in ("", ".")]
+            if info.is_dir() or not parts or _entry_name(info).startswith("/"):
                 continue
-            if info.is_dir():
+            if any(p == ".." or ":" in p for p in parts) or any(p in NOISE_DIRS for p in parts[:-1]):
                 continue
-            if info.file_size > 50 * 1024 * 1024:  # 单文件 >50MB 直接跳过
+            if info.file_size > MAX_FILE_BYTES:
                 continue
-            target = os.path.join(dest, name)
-            os.makedirs(os.path.dirname(target), exist_ok=True)
-            with zf.open(info) as src, open(target, "wb") as dst:
-                dst.write(src.read())
-
-    entries = [e for e in os.listdir(dest) if not e.startswith("__MACOSX")]
-    if len(entries) == 1 and os.path.isdir(os.path.join(dest, entries[0])):
-        return dest
+            total, count = total + info.file_size, count + 1
+            if total > MAX_UNZIP_BYTES or count > MAX_UNZIP_FILES:
+                raise ValueError("压缩包解开后太大了。删掉依赖、数据和构建产物，只留源码再打包。")
+            target = os.path.join(dest, *parts)
+            try:
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                with zf.open(info) as src, open(target, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+            except OSError:        # 系统不允许的文件名，或者和别的条目冲突，跳过这一个
+                continue
     return dest
 
 

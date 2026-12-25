@@ -128,7 +128,7 @@ export function ProjectForm({ project }: { project?: Project }) {
       <ErrorText>{error}</ErrorText>
       <div className="flex gap-3">
         <button className="btn main" disabled={busy}>{busy ? '正在保存' : '保存'}</button>
-        <button type="button" className="btn" disabled={busy} onClick={() => navigate(project ? `/p/${project.id}` : '/')}>取消</button>
+        <button type="button" className="btn" disabled={busy} onClick={() => navigate(project ? `/p/${project.id}/material` : '/')}>取消</button>
       </div>
     </form>
   )

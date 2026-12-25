@@ -58,7 +58,11 @@ python tests/test_offline.py
 
 ### 新界面（开发中）
 
-正在用 FastAPI + React 重做界面，做完后会替换上面的 Streamlit 页面。目前能登录、保存项目、上传文件、修改和删除项目；生成报告和模拟面试还在 Streamlit 页面里。
+正在用 FastAPI + React 重做界面，做完后会替换上面的 Streamlit 页面。目前能登录、保存项目、生成和保存复习报告；翻卡片和模拟面试还在做，模拟面试先用 Streamlit 页面。
+
+- 报告边写边显示，左侧目录可以点击跳转。写的过程在后台进行，刷新或离开页面都不会断，也可以随时停下
+- 报告里标了【待你确认】的地方会收成一张小票。把答案补上，再点「把补上的写进报告」，架构梳理和难点亮点会按你的答案重写；答「没做过」的，就按没做过来讲
+- 改过材料、岗位或 JD，页面会提醒报告是旧的。只有描述、文件或补充说明变了才重新读代码
 
 需要先装好 Node.js 22.12 或更新的版本。在 `.env` 里填好 `ADMIN_USERNAME` 和 `ADMIN_PASSWORD`（密码自己定，留空就不能登录），然后：
 
@@ -114,10 +118,10 @@ core/target.py         求职目标：岗位 + JD，读 JD 的规则与防编造
 core/reports.py        同时生成三份报告，边写边输出，合并成 .md
 core/cards.py          八股卡片：从流式输出里一张张拆出来，写坏的跳过
 core/interviewer.py    模拟面试：多轮对话，解析点评、追问和分数，生成小结
-server/                新界面的后端：登录、项目的保存和修改（FastAPI + SQLite）
+server/                新界面的后端：登录、保存项目、后台生成报告（FastAPI + SQLite）
 web/                   新界面的前端（React + Vite + Tailwind）
 tests/test_offline.py  离线测试，用 FakeLLM 跑通整个流程
-tests/test_server.py   后端测试：登录、项目增删改查、坏文件
+tests/test_server.py   后端测试：登录、项目、生成报告、数据库升级、坏文件
 sample/demo-app/       测试用的样例项目（FastAPI 二手交易平台）
 ```
 

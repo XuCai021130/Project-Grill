@@ -7,6 +7,7 @@ import { Home } from './pages/Home'
 import { Login } from './pages/Login'
 import { ProjectForm } from './pages/ProjectForm'
 import { ProjectPage } from './pages/ProjectPage'
+import { ReportPage } from './pages/ReportPage'
 import { LoadError, PaperPage } from './ui'
 
 export function App() {
@@ -26,7 +27,7 @@ export function App() {
     setLoggedOutHandler(() => setUser(null))
     checkLogin()
   }, [])
-  useEffect(() => { scrollTo(0, 0) }, [pathname])
+  useEffect(() => { scrollTo({ top: 0, behavior: 'instant' }) }, [pathname])
 
   async function logout() {
     await api.logout().catch(() => {})
@@ -48,7 +49,8 @@ export function App() {
       ) : (
         <Routes>
           <Route path="/new" element={<PaperPage back={{ to: '/', text: '所有项目' }}><ProjectForm /></PaperPage>} />
-          <Route path="/p/:id" element={<ProjectPage />} />
+          <Route path="/p/:id" element={<ReportPage />} />
+          <Route path="/p/:id/material" element={<ProjectPage />} />
           <Route path="/p/:id/edit" element={<ProjectPage edit />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

@@ -7,17 +7,19 @@ import shutil
 import sys
 import tempfile
 import threading
+import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from core import scanner
 from core.brief import (UNNAMED, build_brief, direct_brief, guess_project_name,
-                        materials_signature)
+                        materials_signature, read_materials)
 from core.cards import CardParser, cards_to_markdown
 from core.config import Settings, thinking_for
 from core.interviewer import InterviewSession, parse_reply
-from core.llm import LLM, parse_json_object
+from core.llm import LLM, explain_error, parse_json_object
 from core.prompts import ASK_ONE, FACT_RULES, TODO_MARK, TODO_SKIP
-from core.reports import bundle_to_markdown, generate_reports, stream_reports
+from core.reports import build_prompts, bundle_to_markdown, generate_reports, stream_reports
 from core.scanner import scan_project, safe_extract_zip
 from core.target import JD_MAX_CHARS, JobTarget
 
@@ -421,6 +423,88 @@ def test_zip():
     print("   zip ok, files:", scan.total_files)
 
 
+def test_zip_safety():
+    """压缩包不可信：不能写到目标文件夹外面，也不能解出一大堆东西。"""
+    base = tempfile.mkdtemp()
+    outside, dest = os.path.join(base, "outside.txt"), os.path.join(base, "in", "side")
+    zpath = os.path.join(base, "bad.zip")
+    with zipfile.ZipFile(zpath, "w") as z:
+        for name in ("../../outside.txt", "..\\..\\outside.txt", "/outside.txt", outside, "C:outside.txt", "a/../../../outside.txt"):
+            z.writestr(zipfile.ZipInfo(name), "坏")
+        z.writestr("node_modules/x/index.js", "1")
+        z.writestr("src/app.py", "print(1)")
+        z.writestr("src/app.py/挡路.txt", "和上面的文件同名，建不了文件夹")
+        info = zipfile.ZipInfo("doc/x.md")
+        z.writestr(info, "中文名")
+    # Windows 自带的压缩：文件名是 GBK，而且不标明
+    raw = open(zpath, "rb").read().replace(b"doc/x.md", "说明.md".encode("gbk") + b"x")
+    open(zpath, "wb").write(raw)
+    safe_extract_zip(zpath, dest)
+    found = sorted(os.path.relpath(os.path.join(d, f), base).replace("\\", "/") for d, _, fs in os.walk(base) for f in fs)
+    assert found == ["bad.zip", "in/side/src/app.py", "in/side/说明.mdx"], found
+    scanner.MAX_UNZIP_BYTES, old = 3, scanner.MAX_UNZIP_BYTES
+    try:
+        safe_extract_zip(zpath, os.path.join(base, "big"))
+        raise AssertionError("超过上限应该报错")
+    except ValueError as e:
+        assert "太大" in str(e)
+    finally:
+        scanner.MAX_UNZIP_BYTES = old
+    print("   zip safety ok")
+
+
+def test_read_materials():
+    """整理材料的入口：重名的 README 都要读到，后来确认的答案要进 prompt。"""
+    zpath = os.path.join(tempfile.mkdtemp(), "p.zip")
+    with zipfile.ZipFile(zpath, "w") as z:
+        z.writestr("README.md", "# 压缩包里的说明\n" * 6)
+        z.writestr("prod.env", "PASSWORD=不能读\n" * 9)
+    llm = FakeLLM()
+    seen = []
+    br = read_materials(open(zpath, "rb").read(), [("README.md", "单独传的说明\n".encode() * 6)], "一段描述", "",
+                        llm, Settings(), lambda msg, done, total: seen.append((done, total)))
+    assert br.has_code and br.source_text == "一段描述" and seen[-1] == (2, 2), seen
+    sent = "\n".join(llm.prompts)
+    assert "压缩包里的说明" in sent and "单独传的说明" in sent and "不能读" not in sent + br.material_text()
+    assert read_materials(None, [], "只有描述", "", llm, Settings()).source_text == "只有描述" and llm.calls == 2
+    assert "后来确认" not in br.material_text()
+    locked = bytearray(open(zpath, "rb").read())
+    locked[6] |= 1; locked[locked.index(b"PK\1\2") + 8] |= 1          # 标成加了密码
+    try:
+        read_materials(bytes(locked), [], "", "", llm, Settings())
+        raise AssertionError("加密的压缩包应该报错")
+    except ValueError as e:
+        assert "密码" in str(e)
+    br.confirmed = [("锁多久超时", "5 秒")]
+    assert "问：锁多久超时　答：5 秒" in br.material_text()
+    hard = build_prompts(br, JobTarget(), ["arch", "hard"])
+    assert "  - 锁多久超时\n" in hard["hard"] and "最多标 5 处" in hard["hard"] and "最多标" not in hard["arch"]
+
+    def cancel(*_):
+        raise KeyboardInterrupt
+    try:
+        read_materials(open(zpath, "rb").read(), [], "", "", llm, Settings(), cancel)
+        raise AssertionError("中途停下应该立刻抛出来")
+    except KeyboardInterrupt:
+        pass
+    print("   materials ok")
+
+
+def test_explain_error():
+    class Status(Exception):
+        def __init__(self, code):
+            super().__init__("raw")
+            self.status_code = code
+
+    class APITimeoutError(Exception):
+        pass
+    assert "OPENAI_API_KEY" in explain_error(Status(401)) and "OPENAI_MODEL" in explain_error(Status(404))
+    assert "余额" in explain_error(Status(429)) and "故障" in explain_error(Status(503))
+    assert "没有回应" in explain_error(APITimeoutError()) and explain_error(RuntimeError("原话")) == "原话"
+    assert explain_error(RuntimeError()) == "RuntimeError"
+    print("   errors ok")
+
+
 if __name__ == "__main__":
     print("test_scan"); test_scan()
     print("test_pipeline"); test_pipeline()
@@ -436,4 +520,7 @@ if __name__ == "__main__":
     print("test_jd_target"); test_jd_target()
     print("test_materials_signature"); test_materials_signature()
     print("test_zip"); test_zip()
+    print("test_zip_safety"); test_zip_safety()
+    print("test_read_materials"); test_read_materials()
+    print("test_explain_error"); test_explain_error()
     print("ALL OK")

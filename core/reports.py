@@ -10,11 +10,11 @@ from typing import Iterator
 
 from .brief import BriefResult
 from .cards import Card, CardParser, cards_to_markdown, sort_cards
-from .llm import LLM
+from .llm import LLM, explain_error
 from .prompts import (ARCH_REPORT_PROMPT, FACT_RULES, FLOW_FILES_CODE, GRILL_JD_LEVELS,
                       GRILL_JD_SECTION, GRILL_QUESTIONS_PROMPT, HARD_JD_RULE,
-                      HARD_REPORT_PROMPT, MODULE_TABLE_CODE, MODULE_TABLE_TEXT, TODO_MARK,
-                      TODO_SKIP)
+                      HARD_REPORT_PROMPT, MODULE_TABLE_CODE, MODULE_TABLE_TEXT, TODO_ANSWERED,
+                      TODO_MARK, TODO_SKIP)
 from .target import JobTarget
 
 log = logging.getLogger(__name__)
@@ -57,13 +57,18 @@ def build_prompts(material: BriefResult, target: JobTarget, types: list[str]) ->
     common = {"fact_rules": FACT_RULES, "target": target.prompt_block(),
               "material": material.material_text()}
     code = material.has_code
+    todo_mark = TODO_MARK
+    if material.confirmed:
+        todo_mark += TODO_ANSWERED.format(
+            questions="\n".join(f"  - {q}" for q, _ in material.confirmed),
+            limit=max(1, 6 - len(material.confirmed)))
     prompts = {
         "arch": lambda: ARCH_REPORT_PROMPT.format(
             **common, todo_rules=TODO_SKIP,
             module_table=MODULE_TABLE_CODE if code else MODULE_TABLE_TEXT,
             flow_files=FLOW_FILES_CODE if code else ""),
         "hard": lambda: HARD_REPORT_PROMPT.format(
-            **common, todo_rules=TODO_MARK, jd_rule=HARD_JD_RULE if target.has_jd else ""),
+            **common, todo_rules=todo_mark, jd_rule=HARD_JD_RULE if target.has_jd else ""),
         "grill_q": lambda: GRILL_QUESTIONS_PROMPT.format(
             **common, todo_rules=TODO_SKIP,
             jd_levels=GRILL_JD_LEVELS if target.has_jd else "",
@@ -110,8 +115,7 @@ def stream_reports(material: BriefResult, target: JobTarget, types: list[str],
                 raise RuntimeError("模型没有返回内容，请重试")
             events.put(ReportEvent(t, "done", text, time.perf_counter() - start))
         except Exception as e:
-            events.put(ReportEvent(t, "error", f"{type(e).__name__}: {e}",
-                                   time.perf_counter() - start))
+            events.put(ReportEvent(t, "error", explain_error(e), time.perf_counter() - start))
 
     for t, prompt in prompts.items():
         threading.Thread(target=work, args=(t, prompt), daemon=True).start()

@@ -2,9 +2,13 @@
 from __future__ import annotations
 
 import io
+import json
 import os
+import sqlite3
 import sys
 import tempfile
+import threading
+import time
 import zipfile
 from pathlib import Path
 
@@ -25,8 +29,8 @@ def settings(password="pw-中文-1", **kw) -> ServerSettings:
     return ServerSettings(admin_password=password, **kw)
 
 
-def client(s: ServerSettings, login=True) -> TestClient:
-    c = TestClient(create_app(s), base_url="http://localhost")
+def client(s: ServerSettings, login=True, llm=None) -> TestClient:
+    c = TestClient(create_app(s, llm and (lambda: (llm, llm))), base_url="http://localhost")
     if login:
         r = c.post("/api/login", json={"username": "admin", "password": s.admin_password})
         assert r.status_code == 200, r.text
@@ -164,6 +168,158 @@ def test_bad_files():
     assert c.post("/api/projects", data={"description": "长" * 200_001}).status_code in (400, 413)
     assert c.get("/api/projects").json() == []
     print("   bad files ok")
+
+
+CARD = {"level": "必答", "topic": "RRF", "question": "RRF 是什么？", "points": ["按名次融合"], "anchor": "检索"}
+
+
+class FakeLLM:
+    """gate：关着的时候写到一半会停住，用来测刷新、停下这些中途的操作。"""
+
+    def __init__(self):
+        self.gate = threading.Event()
+        self.gate.set()
+        self.prompts, self.map_calls, self.broken = [], 0, ""
+
+    def chat_stream(self, messages, temperature=None, label=""):
+        p = messages[-1]["content"]
+        self.prompts.append(p)
+        if self.broken and self.broken in label:
+            raise RuntimeError("限流")
+        text = (json.dumps(CARD, ensure_ascii=False) + "\n" if "八股" in label else
+                f"# {label}\n\n## 一、难点\n第 {len(self.prompts)} 次写【待你确认：阈值多少】")
+        yield text[:9]
+        assert self.gate.wait(10)
+        yield text[9:]
+
+    def chat_json(self, messages, temperature=None, label="", required=()):
+        self.map_calls += 1
+        return {"purpose": "占位", "facts": []}
+
+
+def until(check, what=""):
+    end = time.time() + 10
+    while time.time() < end:
+        if v := check():
+            return v
+        time.sleep(0.02)
+    raise AssertionError("等不到：" + what)
+
+
+def test_reports():
+    s, llm = settings(), FakeLLM()
+    c = client(s, llm=llm)
+    pid = c.post("/api/projects", data={"description": DESC}, files=[
+        ("files", ("code.zip", make_zip(README_dot_md="# 千言\n" * 6, src__app_dot_py="x = 1\n" * 6), "application/zip"))]).json()["id"]
+    url = f"/api/projects/{pid}/reports"
+    state = lambda: c.get(url).json()
+    done = lambda: until(lambda: not state()["running"], "写完") and state()
+
+    s0 = state()
+    assert s0["reports"] == {} and not s0["running"] and s0["files"] is None
+    assert c.get(url + "/live").status_code == 204                       # 没在写，浏览器就不再重连
+    assert c.get(f"/api/projects/{pid}/report.md").status_code == 404
+    assert c.post(url, json={"kinds": ["别的"]}).status_code == 400
+
+    # 写到一半：能看到正在写；重复点不会开第二份；断线重连从头推，内容不缺
+    llm.gate.clear()
+    assert c.post(url, json={}).status_code == 202
+    until(lambda: len(llm.prompts) == 3, "三份都开始")
+    assert state()["running"] and c.post(url, json={}).status_code == 202 and len(llm.prompts) == 3
+    threading.Timer(0.3, llm.gate.set).start()
+    r = c.get(url + "/live")
+    assert r.headers["content-type"].startswith("text/event-stream")
+    news = [json.loads(ln[6:]) for ln in r.text.splitlines() if ln.startswith("data: ")]
+    assert news[0]["first"] and news[-1]["ended"] and sum(n["first"] for n in news) == 1
+    text = "".join(n["parts"]["hard"]["text"] for n in news if "hard" in n.get("parts", {}))
+    cards = [x for n in news for x in n.get("parts", {}).get("grill_q", {}).get("cards", [])]
+    s1 = done()
+    assert text == s1["reports"]["hard"]["content"] and cards == s1["reports"]["grill_q"]["cards"] == [CARD]
+    assert {k: v["stale"] for k, v in s1["reports"].items()} == {"arch": "", "hard": "", "grill_q": ""}
+    assert "src/app.py" in s1["files"]["included"] and c.get("/api/projects").json()[0]["has_report"]
+    md = c.get(f"/api/projects/{pid}/report.md")
+    assert "## 一、难点" in md.text and "RRF" in md.text and "attachment" in md.headers["content-disposition"]
+
+    # 补答案：架构和难点变旧，八股不受影响；重写时答案进 prompt，代码不重读
+    maps = llm.map_calls
+    assert c.put(f"/api/projects/{pid}/confirmed", json={"question": "阈值多少", "answer": " 0.35 "}).status_code == 204
+    s2 = state()
+    assert s2["confirmed"] == [{"question": "阈值多少", "answer": "0.35"}]
+    assert {k: v["stale"] for k, v in s2["reports"].items()} == {"arch": "confirmed", "hard": "confirmed", "grill_q": ""}
+    c.post(url, json={"kinds": ["arch", "hard"]})
+    s3 = done()
+    assert "答：0.35" in llm.prompts[-1] and llm.map_calls == maps and len(llm.prompts) == 5
+    assert not any(v["stale"] for v in s3["reports"].values())
+    c.put(f"/api/projects/{pid}/confirmed", json={"question": "阈值多少", "answer": ""})      # 清空就是撤回
+    assert state()["confirmed"] == []
+    assert c.put(f"/api/projects/{pid}/confirmed", json={"question": "", "answer": "x"}).status_code == 422
+
+    # 换岗位：三份都旧了，但代码不用重读；改文件才重读
+    form = {"name": "千言", "description": DESC, "role": "后端"}
+    c.put(f"/api/projects/{pid}", data=form)
+    assert all(v["stale"] == "input" for v in state()["reports"].values())
+    c.post(url, json={})
+    done()
+    assert llm.map_calls == maps
+    c.put(f"/api/projects/{pid}", data=form, files=[("files", ("说明.md", b"hello\n" * 6, "text/markdown"))])
+    c.post(url, json={})
+    s4 = done()
+    assert llm.map_calls > maps and any("说明.md" in f for f in s4["files"]["included"])
+
+    # 中途停下、单份失败：原来的都还在
+    before = s4["reports"]["hard"]["content"]
+    llm.gate.clear()
+    c.post(url, json={"kinds": ["hard"]})
+    n = len(llm.prompts)
+    until(lambda: len(llm.prompts) > n - 1 and state()["running"], "开始写")
+    assert c.post(url + "/stop").status_code == 204
+    llm.gate.set()
+    assert done()["reports"]["hard"]["content"] == before
+    llm.broken = "难点"
+    c.post(url, json={"kinds": ["arch", "hard"]})
+    s5 = done()
+    assert s5["errors"] == {"hard": "限流"} and s5["reports"]["hard"]["content"] == before
+
+    # 写到一半删掉项目：不报错，也不会把报告写给下一个项目
+    llm.broken = ""
+    llm.gate.clear()
+    c.post(url, json={})
+    assert c.delete(f"/api/projects/{pid}").status_code == 204
+    pid2 = c.post("/api/projects", data={"description": "另一个项目"}).json()["id"]
+    llm.gate.set()
+    time.sleep(0.3)
+    s6 = c.get(f"/api/projects/{pid2}/reports").json()
+    assert s6["reports"] == {} and not s6["running"] and s6["confirmed"] == [] and s6["files"] is None
+
+    # 没登录、没填 key
+    other = client(s, login=False, llm=llm)
+    for method, path in [("get", url), ("post", url), ("get", url + "/live"), ("post", url + "/stop"),
+                         ("put", f"/api/projects/{pid2}/confirmed"), ("get", f"/api/projects/{pid2}/report.md")]:
+        assert getattr(other, method)(path).status_code == 401, path
+
+    def no_key():
+        raise ValueError("缺少 OPENAI_API_KEY")
+    bare = TestClient(create_app(s, no_key), base_url="http://localhost", cookies=dict(c.cookies))
+    r = bare.post(f"/api/projects/{pid2}/reports", json={})
+    assert r.status_code == 503 and ".env" in r.json()["detail"]
+    print("   reports ok")
+
+
+def test_upgrade():
+    """第 2 步建的数据库，升级后项目还在，也能接着用。"""
+    s = settings()
+    path = s.data_dir / "grill.db"
+    c = sqlite3.connect(path)
+    c.executescript(db.MIGRATIONS[0] + """;PRAGMA user_version = 1;
+        INSERT INTO users VALUES (1, 'admin', '2026-12-25');
+        INSERT INTO projects VALUES (1, 1, '老项目', '描述', '', '', '', '2026-12-25', '2026-12-25');
+        INSERT INTO project_files VALUES (1, 1, 'a.md', 'doc', 5, X'68656C6C6F');""")
+    c.close()
+    c = client(s, llm=FakeLLM())
+    assert c.get("/api/projects/1").json()["files"][0]["name"] == "a.md"
+    c.post("/api/projects/1/reports", json={})
+    until(lambda: len(c.get("/api/projects/1/reports").json()["reports"]) == 3, "老项目也能写报告")
+    print("   upgrade ok")
 
 
 def test_pages():

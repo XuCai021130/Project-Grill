@@ -6,12 +6,30 @@ export interface ProjectSummary {
   has_jd: boolean
   chars: number
   files: number
+  has_report: boolean
   created_at: string
   updated_at: string
 }
 export interface ProjectFile { id: number; name: string; kind: 'zip' | 'doc'; size: number }
 export interface ProjectText { name: string; description: string; role: string; jd: string; note: string }
 export interface Project extends ProjectText { id: number; files: ProjectFile[]; created_at: string; updated_at: string }
+
+export type Kind = 'arch' | 'hard' | 'grill_q'
+export interface Card { level: string; topic: string; question: string; points: string[]; anchor: string }
+export interface Report {
+  content: string
+  cards: Card[]
+  created_at: string
+  stale: '' | 'input' | 'confirmed' // 材料或目标改过；或者补了新答案
+}
+export interface ReportState {
+  reports: Partial<Record<Kind, Report>>
+  confirmed: { question: string; answer: string }[]
+  running: boolean
+  error: string // 最近一次整个失败的原因
+  errors: Partial<Record<Kind, string>> // 最近一次里单独失败的
+  files: { included: string[]; skipped: string[] } | null
+}
 
 export class ApiError extends Error {
   constructor(message: string, public status: number) { super(message) }
@@ -63,6 +81,10 @@ export const api = {
   create: (text: ProjectText, files: File[]) => call<Project>('POST', '/projects', form(text, files)),
   update: (id: number, text: ProjectText, files: File[], remove: number[]) =>
     call<Project>('PUT', `/projects/${id}`, form(text, files, remove)),
+  reports: (id: number) => call<ReportState>('GET', `/projects/${id}/reports`),
+  generate: (id: number, kinds?: Kind[]) => call<void>('POST', `/projects/${id}/reports`, kinds ? { kinds } : {}),
+  stop: (id: number) => call<void>('POST', `/projects/${id}/reports/stop`),
+  confirm: (id: number, question: string, answer: string) => call<void>('PUT', `/projects/${id}/confirmed`, { question, answer }),
   remove: (id: number) => call<void>('DELETE', `/projects/${id}`),
 }
 

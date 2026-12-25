@@ -49,7 +49,8 @@ def main() -> None:
     if not built:
         print("提醒：页面还没有打包。在 web 目录运行 npm install，然后 npm run build。\n", flush=True)
 
-    server = Server(uvicorn.Config(create_app(settings), host=HOST, port=settings.port, log_level="warning"))
+    server = Server(uvicorn.Config(create_app(settings), host=HOST, port=settings.port, log_level="warning",
+                                   timeout_graceful_shutdown=2))   # 按 Ctrl+C 时不等还开着的页面
     if built and "--no-open" not in sys.argv:
         server.open_url = url
     try:

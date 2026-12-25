@@ -4,16 +4,25 @@
 它把类型注解变成字符串，FastAPI 就认不出 create_app 里定义的登录依赖，
 会把它当成一个普通的网址参数，登录检查不再执行。
 """
-from typing import Annotated
-from urllib.parse import urlsplit
+import asyncio
+import json
+import threading
+from typing import Annotated, Callable
+from urllib.parse import quote, urlsplit
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
-from pydantic import BaseModel
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from pydantic import BaseModel, Field
+
+from core.config import default_settings
+from core.llm import make_llms
+from core.reports import REPORT_ORDER, ReportBundle, bundle_to_markdown
+from core.target import JobTarget
 
 from . import db
 from .auth import Auth
+from .jobs import Jobs
 from .materials import MB, TEXT_MAX, check_total, pick_name, read_uploads
 from .settings import ServerSettings, load_settings
 
@@ -28,9 +37,21 @@ class LoginBody(BaseModel):
     password: str
 
 
-def create_app(settings: ServerSettings | None = None) -> FastAPI:
+class GenerateBody(BaseModel):
+    kinds: list[str] = REPORT_ORDER
+
+
+class ConfirmBody(BaseModel):
+    question: str = Field(min_length=1, max_length=300)
+    answer: str = Field(max_length=1000)
+
+
+def create_app(settings: ServerSettings | None = None, llms: Callable | None = None) -> FastAPI:
+    """llms 只有测试时才传，用假模型代替真的。"""
     settings = settings or load_settings()
     database = db.Database(settings.db_path)
+    cfg = default_settings()
+    jobs = Jobs(database, llms or (lambda: make_llms(cfg)), cfg)
     auth = Auth(settings, database)
     app = FastAPI(title="面试官请就位", docs_url=None, redoc_url=None, openapi_url=None)
     User = Annotated[dict, Depends(auth.current_user)]
@@ -135,6 +156,95 @@ def create_app(settings: ServerSettings | None = None) -> FastAPI:
         with database.connect() as c:
             if not db.delete_project(c, user["id"], project_id):
                 raise HTTPException(404, "没有找到这个项目，可能已经删掉了。")
+        jobs.forget(project_id)
+
+    # ---------------- 报告 ----------------
+    warmed = threading.Event()
+
+    @app.get("/api/projects/{project_id}/reports")
+    def reports(project_id: int, user: User):
+        with database.connect() as c:
+            project_or_404(c, user, project_id)
+            source = db.report_source(c, project_id)
+            brief = db.get_brief(c, project_id, source.material_sig)
+            state = {"reports": db.list_reports(c, project_id), "confirmed": db.list_confirmed(c, project_id)}
+        if not warmed.is_set() and llms is None:
+            # 加载模型库要两三秒，趁用户还在看页面先加载好，点生成时就不用等
+            warmed.set()
+            threading.Thread(target=__import__, args=("openai",), daemon=True).start()
+        job = jobs.get(project_id)
+        return {**state, "running": jobs.running(project_id) is not None,
+                "error": job.error if job else "",
+                "errors": {k: p.error for k, p in job.parts.items() if p.error} if job else {},
+                "files": brief and {"included": brief["included_files"], "skipped": brief["skipped_files"]}}
+
+    @app.post("/api/projects/{project_id}/reports", status_code=202)
+    def generate(project_id: int, body: GenerateBody, user: User):
+        kinds = [k for k in REPORT_ORDER if k in body.kinds]
+        if not kinds:
+            raise HTTPException(400, "没有选要生成的内容。")
+        with database.connect() as c:
+            project_or_404(c, user, project_id)
+        try:
+            jobs.start(project_id, kinds)      # 已经在写了就不重复开，页面接着看那一次
+        except ValueError:
+            raise HTTPException(503, "还没有填模型的 key。在 .env 里填好 OPENAI_API_KEY，再重新启动。")
+
+    @app.post("/api/projects/{project_id}/reports/stop", status_code=204)
+    def stop(project_id: int, user: User):
+        with database.connect() as c:
+            project_or_404(c, user, project_id)
+        jobs.stop(project_id)
+
+    @app.get("/api/projects/{project_id}/reports/live")
+    def live(project_id: int, user: User):
+        """正在写的内容，边写边推（SSE）。每次连上都从头推一遍，所以断线重连不会缺字。"""
+        with database.connect() as c:
+            project_or_404(c, user, project_id)
+        job = jobs.running(project_id)
+        if job is None:
+            return Response(status_code=204)       # 浏览器收到 204 就不会再重连
+
+        async def push():
+            seen: dict = {}
+            first, idle = True, 0
+            while True:
+                news = job.news(seen)
+                if news or first:
+                    yield f"data: {json.dumps({**news, 'first': first}, ensure_ascii=False)}\n\n"
+                    first, idle = False, 0
+                if news.get("ended"):
+                    return
+                idle += 1
+                if idle % 150 == 0:                # 太久没消息时发个空行，免得连接被当成断了
+                    yield ": \n\n"
+                await asyncio.sleep(0.1)
+
+        return StreamingResponse(push(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
+
+    @app.put("/api/projects/{project_id}/confirmed", status_code=204)
+    def confirm(project_id: int, body: ConfirmBody, user: User):
+        with database.connect() as c:
+            project_or_404(c, user, project_id)
+            db.set_confirmed(c, project_id, body.question.strip(), body.answer.strip())
+
+    @app.get("/api/projects/{project_id}/report.md")
+    def download(project_id: int, user: User):
+        with database.connect() as c:
+            project = project_or_404(c, user, project_id)
+            saved = db.list_reports(c, project_id)
+            brief = db.get_brief(c, project_id, db.report_source(c, project_id).material_sig) or {}
+        if not saved:
+            raise HTTPException(404, "还没有生成报告。")
+        bundle = ReportBundle(selected=list(saved), contents={k: r["content"] for k, r in saved.items()})
+        text = bundle_to_markdown(bundle, {
+            "project_name": project["name"], "target": JobTarget(project["role"], project["jd"]).label(),
+            "time": max(r["created_at"] for r in saved.values())[:10],
+            "n_included": len(brief.get("included_files", [])),
+            "n_skipped": len(brief.get("skipped_files", []))})
+        name = quote(f"{project['name']}-复习报告.md", safe="")
+        return Response(text, media_type="text/markdown; charset=utf-8",
+                        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{name}"})
 
     @app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
     def no_such_api(path: str):

@@ -5,10 +5,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import time
 from dataclasses import dataclass
 from typing import Any, Iterator
+
+from .config import Settings, thinking_for
+
+log = logging.getLogger(__name__)
 
 # 连续这么多秒收不到任何数据就算超时（流式输出时，只要还在出字就不会触发）。
 # SDK 默认要等 10 分钟，服务端卡住时用户只能干等。超时后 SDK 会自动重试一次。
@@ -39,6 +44,26 @@ def parse_json_object(raw: str, required: tuple[str, ...] = ()) -> dict | None:
             if isinstance(item, dict) and all(k in item for k in required):
                 return item
     return None
+
+
+def explain_error(e: Exception) -> str:
+    """把调用模型时的报错翻成用户看得懂、知道该怎么办的话。原始错误记在日志里。"""
+    log.warning("调用模型出错：%s: %s", type(e).__name__, e)
+    names = {c.__name__ for c in type(e).__mro__}
+    status = getattr(e, "status_code", None)
+    if status in (401, 403):
+        return "模型平台不认这个 key。检查 .env 里的 OPENAI_API_KEY 和 OPENAI_BASE_URL 是不是同一家的。"
+    if status == 404:
+        return "模型平台上没有这个模型。检查 .env 里的 OPENAI_MODEL 和 MAP_MODEL。"
+    if status == 429:
+        return "模型平台说请求太多，或者额度用完了。等一会儿再试，还不行就去平台看看余额。"
+    if status and status >= 500:
+        return "模型平台出了故障，等一会儿再试。"
+    if "APITimeoutError" in names or "ReadTimeout" in names:
+        return "模型太久没有回应，再试一次。"
+    if "APIConnectionError" in names or "TransportError" in names:
+        return "连不上模型平台，检查网络和 .env 里的 OPENAI_BASE_URL。"
+    return f"{e}"[:300] or type(e).__name__
 
 
 @dataclass
@@ -147,3 +172,13 @@ class LLM:
             messages = messages + [{"role": "assistant", "content": raw or "（空）"},
                                    {"role": "user", "content": fix + "。只输出 JSON。"}]
         return {"_raw": raw}
+
+
+def make_llms(cfg: Settings) -> tuple[LLM, LLM]:
+    """返回（写报告和面试用的模型，逐文件摘要用的模型）。没有单独设 MAP_MODEL 时是同一个。"""
+    def make(model: str) -> LLM:
+        return LLM(cfg.api_key, cfg.base_url, model,
+                   enable_thinking=thinking_for(model, cfg.enable_thinking))
+
+    main = make(cfg.model)
+    return main, (main if cfg.map_model == cfg.model else make(cfg.map_model))

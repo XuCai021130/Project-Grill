@@ -19,13 +19,15 @@ import hashlib
 import json
 import os
 import re
+import tempfile
+import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 
 from .config import Settings
 from .llm import LLM, est_tokens
 from .prompts import FILE_SUMMARY_PROMPT
-from .scanner import ScanResult, selected_files
+from .scanner import ScanResult, safe_extract_zip, scan_project, selected_files
 
 SUMMARY_OUT_TOKENS = 400   # 每块摘要的输出，按这个数预估
 PASTED_NAME = "粘贴的项目描述"
@@ -53,6 +55,7 @@ class BriefResult:
     code_text: str = ""         # 从代码库整理出的目录、依赖和文件摘要；没有代码时为空
     project_name: str = UNNAMED
     user_note: str = ""
+    confirmed: list[tuple[str, str]] = field(default_factory=list)   # 后来补上的：（问题，回答）
     file_summaries: list[dict] = field(default_factory=list)
     included_files: list[str] = field(default_factory=list)
     skipped_files: list[str] = field(default_factory=list)
@@ -78,6 +81,10 @@ class BriefResult:
                          "可能只是没读到，不要断言没实现）\n" + self.code_text)
         if self.user_note:
             parts.append("【候选人的补充说明】\n" + self.user_note)
+        if self.confirmed:
+            parts.append("【候选人后来确认的信息】（和描述一样可信，用到相关的地方就按这里的讲，"
+                         "这些问题不要再标【待你确认】；回答是没做过的，就按没做过来讲）\n"
+                         + "\n".join(f"- 问：{q}　答：{a}" for q, a in self.confirmed))
         return "\n\n".join(parts)
 
 
@@ -238,7 +245,11 @@ def build_brief(scan: ScanResult, map_llm: LLM, cfg: Settings,
                 except Exception as e:     # 个别文件失败不影响其它文件
                     failures.append((si, e))
                 if progress_cb:
-                    progress_cb(f"已读 {done}/{len(jobs)}：{sources[si][0]}", done, len(jobs))
+                    try:
+                        progress_cb(f"已读 {done}/{len(jobs)}：{sources[si][0]}", done, len(jobs))
+                    except BaseException:      # 调用方不想继续了：还没开始读的就别读了
+                        pool.shutdown(wait=False, cancel_futures=True)
+                        raise
         if len(failures) == len(jobs):     # 全部失败多半是 key 或网络问题，直接报出来
             raise failures[0][1]
 
@@ -275,3 +286,33 @@ def build_brief(scan: ScanResult, map_llm: LLM, cfg: Settings,
         res.project_name = guess_project_name(readme)
     res.tokens_used = planned
     return res
+
+
+def read_materials(zip_bytes: bytes | None, docs: list[tuple[str, bytes]], pasted: str,
+                   user_note: str, map_llm: LLM, cfg: Settings, progress_cb=None) -> BriefResult:
+    """整理项目材料的入口：能原文直用就直用，否则解压、扫描、逐个文件做摘要。"""
+    if not zip_bytes:
+        direct = direct_brief(docs, pasted, user_note, cfg)
+        if direct is not None:
+            return direct
+    with tempfile.TemporaryDirectory(prefix="grill_", ignore_cleanup_errors=True) as tmp:
+        root = os.path.join(tmp, "项目")
+        os.makedirs(root)
+        if zip_bytes:
+            zip_path = os.path.join(tmp, "upload.zip")
+            with open(zip_path, "wb") as f:
+                f.write(zip_bytes)
+            try:
+                safe_extract_zip(zip_path, root)
+            except (RuntimeError, NotImplementedError, zipfile.BadZipFile) as e:
+                raise ValueError("压缩包打不开，可能加了密码，或者文件坏了。重新打包一个再试。") from e
+        if docs:
+            # 单独放一个文件夹：和压缩包里的 README.md 重名时不会互相覆盖
+            folder = os.path.join(root, "上传的文档")
+            os.makedirs(folder, exist_ok=True)
+            for name, data in docs:
+                with open(os.path.join(folder, os.path.basename(name)), "wb") as f:
+                    f.write(data)
+        scan = scan_project(root, max_files=cfg.max_files, tree_max_lines=cfg.tree_max_lines)
+        return build_brief(scan, map_llm, cfg, user_note=user_note, pasted_text=pasted,
+                           progress_cb=progress_cb)

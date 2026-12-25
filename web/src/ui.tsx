@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { TimeSwitch } from './lake/Lake'
 
 /** 除首页以外的页面：顶上一条窗景，下面是纸。 */
-export function PaperPage({ back, children }: { back: { to: string; text: string }; children: ReactNode }) {
+export function PaperPage({ back, wide, children }: { back: { to: string; text: string }; wide?: boolean; children: ReactNode }) {
   return (
     <>
       <header className="strip" data-lake="area">
@@ -12,7 +12,7 @@ export function PaperPage({ back, children }: { back: { to: string; text: string
         <TimeSwitch />
         <div className="sill" data-lake="edge" />
       </header>
-      <main className="paper">{children}</main>
+      <main className={wide ? 'paper wide' : 'paper'}>{children}</main>
     </>
   )
 }
