@@ -2,23 +2,27 @@
 
 运行： streamlit run app.py
 流程： 上传 1~N 份材料 → 填目标岗位 / 粘贴 JD（选填）→ 勾选要的报告 → 生成 → 面试前复习
-      材料没变、只改了岗位或 JD 时，复用已有项目档案，只重新生成报告
+      只有文字时原文直用，不压缩；有代码时才逐个文件做摘要
+      材料没变、只改了岗位或 JD 时，复用整理好的材料，只重新生成报告
 独立入口：⚔️ 模拟面试拷打
 """
 from __future__ import annotations
 
 import datetime as _dt
-import json
 import os
+import re
 import tempfile
+import time
 
 import streamlit as st
 
-from core.brief import BriefResult, build_brief, materials_signature
-from core.config import default_settings
+from core.brief import (UNNAMED, BriefResult, build_brief, direct_brief,
+                        materials_signature)
+from core.config import default_settings, thinking_for
 from core.interviewer import InterviewSession
-from core.llm import LLM, est_tokens
-from core.reports import REPORT_TYPES, bundle_to_markdown, generate_reports
+from core.llm import LLM, CallRecord
+from core.reports import (REPORT_ORDER, REPORT_TYPES, ReportBundle, bundle_to_markdown,
+                          stream_reports)
 from core.scanner import ScanResult, safe_extract_zip, scan_project
 from core.target import JD_MAX_CHARS, JobTarget
 
@@ -26,7 +30,7 @@ st.set_page_config(page_title="项目拷打助手", page_icon="🥊", layout="wi
 
 # ---------------- session state ----------------
 for k, v in {"scan": None, "briefres": None, "bundle": None, "session": None,
-             "meta": {}, "uploaded_sig": None, "target": None}.items():
+             "meta": {}, "uploaded_sig": None, "target": None, "timing": None}.items():
     if k not in st.session_state:
         st.session_state[k] = v
 
@@ -36,7 +40,8 @@ def get_llm() -> LLM | None:
     if not cfg.api_key:
         st.error("未检测到 OPENAI_API_KEY。请在 .env 中配置（见 .env.example），然后重启。")
         return None
-    return LLM(cfg.api_key, cfg.base_url, cfg.model)
+    return LLM(cfg.api_key, cfg.base_url, cfg.model,
+               enable_thinking=thinking_for(cfg.model, cfg.enable_thinking))
 
 
 def get_map_llm(main: LLM) -> LLM:
@@ -44,7 +49,27 @@ def get_map_llm(main: LLM) -> LLM:
     cfg = default_settings()
     if cfg.map_model == cfg.model:
         return main
-    return LLM(cfg.api_key, cfg.base_url, cfg.map_model)
+    return LLM(cfg.api_key, cfg.base_url, cfg.map_model,
+               enable_thinking=thinking_for(cfg.map_model, cfg.enable_thinking))
+
+
+def hide_partial_diagram(md: str) -> str:
+    """流程图只有写完才画得出来，没写完时先放占位。"""
+    i = md.rfind("```mermaid")
+    if i != -1 and "```" not in md[i + 3:]:
+        return md[:i] + "*正在画架构图……*"
+    return md
+
+
+def show_timing(records: list[CallRecord], total: float) -> None:
+    st.markdown("**本次耗时**")
+    st.caption(f"总共 {total:.0f} 秒，调用模型 {len(records)} 次")
+    with st.expander("每一步花了多久"):
+        st.dataframe([{
+            "步骤": r.label, "秒": round(r.seconds, 1),
+            "首字(秒)": None if r.first_token_s is None else round(r.first_token_s, 1),
+            "输出 token": r.completion_tokens, "其中思考": r.reasoning_tokens, "模型": r.model,
+        } for r in records], hide_index=True)
 
 
 # ---------------- 侧边栏 ----------------
@@ -54,12 +79,13 @@ with st.sidebar:
     cfg = default_settings()
     st.markdown("---")
     st.markdown("**模型**")
-    st.caption(f"主模型（档案/报告/面试）：{cfg.model}")
+    st.caption(f"主模型（报告/面试）：{cfg.model}")
     st.caption(f"摘要模型（逐文件阅读）：{cfg.map_model}")
     st.caption(f"`{cfg.base_url or 'openai official'}`")
     st.markdown("**控制**")
     if st.button("🔄 清空当前结果", use_container_width=True):
-        for k in ["scan", "briefres", "bundle", "session", "meta", "uploaded_sig", "target"]:
+        for k in ["scan", "briefres", "bundle", "session", "meta", "uploaded_sig", "target",
+                  "timing"]:
             st.session_state[k] = None if k != "meta" else {}
         st.rerun()
 
@@ -68,7 +94,8 @@ with st.sidebar:
         st.markdown("---")
         st.markdown("**本次处理**")
         st.caption(f"精读文件 {len(br.included_files)} 个 / 跳过 {len(br.skipped_files)} 个")
-        st.caption(f"估算消耗 ≈ {br.tokens_used} tokens")
+        if br.tokens_used:
+            st.caption(f"读代码估算消耗 ≈ {br.tokens_used} tokens")
         with st.expander("查看纳入/跳过清单"):
             st.write("**纳入**")
             st.write("\n".join(f"- {p}" for p in br.included_files) or "—")
@@ -76,6 +103,8 @@ with st.sidebar:
             st.write("\n".join(f"- {p}" for p in br.skipped_files) or "—")
             for n in br.notes:
                 st.warning(n)
+        if st.session_state.timing:
+            show_timing(*st.session_state.timing)
 
 tab_report, tab_grill = st.tabs(["📄 生成复习报告", "⚔️ 模拟面试拷打"])
 
@@ -123,76 +152,102 @@ with tab_report:
 
         cfg = default_settings()
         target = JobTarget(role_input, jd_input)
-        sig = materials_signature(
-            up_zip.getvalue() if up_zip else None,
-            [(d.name, d.getvalue()) for d in (up_docs or [])],
-            pasted, user_note,
-        )
+        t0 = time.perf_counter()
+        docs = [(d.name, d.getvalue()) for d in (up_docs or [])]
+        sig = materials_signature(up_zip.getvalue() if up_zip else None, docs, pasted, user_note)
         prev: BriefResult | None = st.session_state.briefres
-        reuse = (sig == st.session_state.uploaded_sig and prev is not None
-                 and prev.brief and not prev.brief.get("_raw"))
-        log = st.empty()
-
-        def cb(stage, msg):
-            log.caption(msg)
+        reuse = sig == st.session_state.uploaded_sig and prev is not None and prev.ready
+        map_llm = get_map_llm(llm)
 
         if reuse:
             br = prev
         else:
-            tmp = tempfile.mkdtemp(prefix="grill_")
-            root = os.path.join(tmp, "proj")
-            os.makedirs(root, exist_ok=True)
+            br = None if up_zip else direct_brief(docs, pasted, user_note, cfg)
+            if br is None:      # 有代码，或文字太长：扫描并逐个文件做摘要
+                bar = st.progress(0.0, text="扫描项目……")
 
-            if up_zip:
-                zp = os.path.join(tmp, "upload.zip")
-                with open(zp, "wb") as f:
-                    f.write(up_zip.getbuffer())
-                with st.spinner("解压并扫描项目骨架……"):
+                def cb(msg, done, total):
+                    bar.progress(done / total, text=msg)
+
+                tmp = tempfile.mkdtemp(prefix="grill_")
+                root = os.path.join(tmp, "proj")
+                os.makedirs(root, exist_ok=True)
+                if up_zip:
+                    zp = os.path.join(tmp, "upload.zip")
+                    with open(zp, "wb") as f:
+                        f.write(up_zip.getbuffer())
                     safe_extract_zip(zp, root)
-            # 文档类材料抓到临时文件后并入扫描目录，便于统一处理
-            if up_docs:
-                for d in up_docs:
-                    safe_name = os.path.basename(d.name)
-                    with open(os.path.join(root, safe_name), "wb") as f:
-                        f.write(d.getbuffer())
-
-            with st.spinner("扫描项目骨架（零 token）……"):
+                # 文档类材料并入扫描目录，便于统一处理
+                for name, data in docs:
+                    with open(os.path.join(root, os.path.basename(name)), "wb") as f:
+                        f.write(data)
                 scan = scan_project(root, max_files=cfg.max_files, tree_max_lines=cfg.tree_max_lines)
-            st.session_state.scan = scan
-
-            with st.spinner("正在逐文件阅读并压缩成项目档案（map → reduce）……"):
-                br = build_brief(scan, llm, cfg, user_note=user_note,
-                                 pasted_text=pasted if pasted.strip() else "", progress_cb=cb,
-                                 map_llm=get_map_llm(llm))
+                st.session_state.scan = scan
+                br = build_brief(scan, map_llm, cfg, user_note=user_note, pasted_text=pasted,
+                                 progress_cb=cb)
+                bar.empty()
+                if not br.ready:
+                    st.error("没有读到可用的内容，这次先不生成报告。请检查上传的文件里有没有代码或文档。")
+                    st.stop()
             st.session_state.briefres = br
             st.session_state.uploaded_sig = sig
-
         st.session_state.target = target
 
-        with st.spinner("正在生成报告……"):
-            bundle = generate_reports(br.brief, target, sel_types, llm,
-                                      progress_cb=lambda m: log.caption(m))
+        # 几份报告同时写，各占一个标签页，谁有新内容就更新谁
+        bundle = ReportBundle(selected=[t for t in REPORT_ORDER if t in sel_types])
+        status = st.empty()
+        boxes = {t: tab.empty() for t, tab in
+                 zip(bundle.selected, st.tabs([REPORT_TYPES[t] for t in bundle.selected]))}
+        live = {t: "" for t in bundle.selected}
+        painted = dict.fromkeys(bundle.selected, 0.0)
+
+        def show_status():
+            status.caption("　".join(
+                f"{'✓' if t in bundle.contents else '✗' if t in bundle.errors else '…'} {REPORT_TYPES[t]}"
+                for t in bundle.selected))
+
+        show_status()
+        for ev in stream_reports(br, target, sel_types, llm):
+            t = ev.report
+            if ev.kind == "delta":
+                live[t] += ev.text
+                now = time.perf_counter()
+                if now - painted[t] > 0.25:     # 每份每秒最多刷新 4 次，太频繁页面会卡
+                    boxes[t].markdown(hide_partial_diagram(live[t]))
+                    painted[t] = now
+                continue
+            bundle.apply(ev)
+            show_status()
+            if ev.kind == "done":
+                boxes[t].markdown(ev.text)
+            else:
+                boxes[t].error(ev.text)
+
+        name = br.project_name
+        if name == UNNAMED:     # 描述里没猜出名字，就用架构梳理的标题
+            m = re.search(r"^#\s*项目架构梳理[:：]\s*(.+)$", bundle.contents.get("arch", ""), re.M)
+            name = m.group(1).strip() if m else name
         st.session_state.bundle = bundle
         st.session_state.meta = {
-            "project_name": br.brief.get("project_name", "未命名项目"),
+            "project_name": name,
             "target": target.label(),
             "time": _dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
             "n_included": len(br.included_files),
             "n_skipped": len(br.skipped_files),
-            "reused": reuse,
+            "reused": reuse and br.has_code,
         }
+        records = llm.records + (map_llm.records if map_llm is not llm else [])
+        st.session_state.timing = (records, time.perf_counter() - t0)
         st.session_state.session = None
-        log.empty()
-        st.success("生成完成。")
         st.rerun()
 
     # ---- 展示结果 ----
     br: BriefResult | None = st.session_state.briefres
     bundle = st.session_state.bundle
 
-    if br and br.brief and not br.brief.get("_raw"):
-        with st.expander("🧩 项目档案 ProjectBrief（后续所有产出的唯一依据，可审阅）", expanded=False):
-            st.json(br.brief)
+    if br and br.has_code and br.ready:
+        with st.expander("🧩 从代码里读到了什么（报告和面试的依据之一，可审阅）", expanded=False):
+            st.json(br.file_summaries)
 
     if bundle:
         st.markdown("---")
@@ -201,15 +256,13 @@ with tab_report:
         st.caption(f"求职目标：{meta.get('target', '')} ｜ {meta.get('time', '')} ｜ "
                    f"纳入 {meta.get('n_included', 0)} / 跳过 {meta.get('n_skipped', 0)}")
         if meta.get("reused"):
-            st.info("项目材料没变，这次复用了已有的项目档案，只按新的岗位 / JD 重新生成了报告。")
+            st.info("项目材料没变，这次没有重新读代码，只按新的岗位 / JD 重新生成了报告。")
 
-        for t in bundle.selected:
-            st.markdown("---")
-            st.markdown(f"## {REPORT_TYPES[t]}")
+        for t, tab in zip(bundle.selected, st.tabs([REPORT_TYPES[t] for t in bundle.selected])):
             if t in bundle.errors:
-                st.error(bundle.errors[t])
-                continue
-            st.markdown(bundle.contents.get(t, ""))
+                tab.error(f"这份没有生成成功，再点一次「生成」可以重试。原因：{bundle.errors[t]}")
+            else:
+                tab.markdown(bundle.contents.get(t, ""))
 
         md = bundle_to_markdown(bundle, meta)
         fname = f"项目拷打报告_{meta.get('project_name', 'project')}.md"
@@ -222,10 +275,10 @@ with tab_report:
 # ==================== Tab 2 ====================
 with tab_grill:
     st.markdown("#### ⚔️ 模拟面试拷打（独立功能）")
-    st.caption("用上面生成的项目档案开一场多轮追问。每一轮你回答 → 面试官点评 + 追问 + 打分。")
+    st.caption("面试官会看你的项目材料，一轮轮追问。每一轮你回答 → 面试官点评 + 追问 + 打分。")
     br = st.session_state.briefres
-    if not br or not br.brief or br.brief.get("_raw"):
-        st.info("请先在左侧/上面的「生成复习报告」里完成一次项目档案生成，再回来开始拷打。")
+    if not br or not br.ready:
+        st.info("请先在「生成复习报告」里生成一次报告，再回来开始面试。")
     else:
         llm = get_llm()
         target: JobTarget = st.session_state.target or JobTarget()
@@ -233,7 +286,7 @@ with tab_grill:
         if llm:
             if st.session_state.session is None:
                 if st.button("🎬 开始模拟面试", type="primary"):
-                    sess = InterviewSession(brief=br.brief, target=target, llm=llm)
+                    sess = InterviewSession(material=br.material_text(), target=target, llm=llm)
                     with st.spinner("面试官正在看你的项目……"):
                         sess.start()
                     st.session_state.session = sess

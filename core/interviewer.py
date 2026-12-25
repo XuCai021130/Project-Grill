@@ -1,7 +1,7 @@
 """⭐ 独立功能：AI 模拟面试拷打（多轮对话）。
 
 设计：
-  - 面试官看到项目档案 + 求职目标 + 对话历史，保证追问连贯
+  - 面试官看到项目材料（含候选人原文）+ 求职目标 + 对话历史，保证追问连贯
   - 每轮候选人回答后，模型自己先评估再追问，输出【点评】【追问】【本轮评分】
   - 有 JD 时，每第 3 个问题转向"JD 核心要求、项目没涉及"的技能（约占三分之一），
     题型由代码排定而不是交给模型，比例才稳定；两类题的评分标准不同
@@ -9,7 +9,6 @@
 """
 from __future__ import annotations
 
-import json
 import re
 from dataclasses import dataclass, field
 
@@ -23,7 +22,7 @@ JD_EVERY = 3  # 有 JD 时，第 3、6、9…… 个问题问 JD 技能
 
 @dataclass
 class InterviewSession:
-    brief: dict
+    material: str            # BriefResult.material_text()
     target: JobTarget
     llm: LLM
     # 对话历史：[(role, content)]  role: 'interviewer' | 'candidate'
@@ -41,10 +40,10 @@ class InterviewSession:
 
     def start(self) -> str:
         prompt = INTERVIEW_START_PROMPT.format(
-            brief=json.dumps(self.brief, ensure_ascii=False),
+            material=self.material,
             target=self.target.prompt_block(),
         )
-        q = self.llm.chat([{"role": "user", "content": prompt}], temperature=0.6)
+        q = self.llm.chat([{"role": "user", "content": prompt}], temperature=0.6, label="面试开场")
         self.round = 1
         self.question_kinds.append(self.kind_of_question(1))
         self.history.append(("interviewer", q))
@@ -68,7 +67,7 @@ class InterviewSession:
         self.history.append(("candidate", answer))
 
         prompt = INTERVIEW_JUDGE_PROMPT.format(
-            brief=json.dumps(self.brief, ensure_ascii=False),
+            material=self.material,
             target=self.target.prompt_block(),
             history=self._history_text(),
             answer=answer,
@@ -77,7 +76,8 @@ class InterviewSession:
         )
         # 把上一问也带入，避免模型忘掉
         msg = f"你刚才问的问题是：{prev_q}\n\n{prompt}"
-        out = self.llm.chat([{"role": "user", "content": msg}], temperature=0.6)
+        out = self.llm.chat([{"role": "user", "content": msg}], temperature=0.6,
+                            label=f"面试第 {self.round} 轮")
         m = SCORE_RE.search(out)
         if m:
             self.scores.append(float(m.group(1)))

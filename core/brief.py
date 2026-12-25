@@ -1,29 +1,43 @@
-"""
-第二/三层：文件级摘要（map）→ 项目档案（reduce）。
+"""把用户给的东西整理成「项目材料」，供报告和模拟面试共用。
 
-token 控制策略：
-  - 只对打分靠前的文件做精读；单文件按块切分，块数有上限
-  - 全局 map 预算用完后续文件降级为"仅路径"不再读内容
-  - reduce 阶段输入是摘要而非原文
+两条路：
+  - 原文直用（direct_brief）：只有文字、没有代码时，一个字不改直接用，不调用模型。
+    压缩会丢指标和细节，还要多等，几千字的描述没有压缩的必要。
+  - 读代码（build_brief）：有代码库时，给重要的文件逐个做摘要，和目录、依赖放在一起。
+    用户自己写的描述仍然原样保留。
+
+以前摘要之后还有一步「汇总成项目档案」，现在去掉了：它要多等二十多秒，会再丢一次细节，
+而且实测 qwen4-max 经常不按格式汇总，自己出起面试题来。现在的模型一次读得下全部摘要。
+
+token 控制：
+  - 只精读打分靠前的文件；单文件按块切分，块数有上限
+  - 调用模型之前先按预算排好要读哪些块，排不进的文件只登记路径
 """
 from __future__ import annotations
 
 import hashlib
 import json
 import os
+import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 
 from .config import Settings
 from .llm import LLM, est_tokens
-from .prompts import BRIEF_PROMPT, FILE_SUMMARY_PROMPT
+from .prompts import FILE_SUMMARY_PROMPT
 from .scanner import ScanResult, selected_files
 
+SUMMARY_OUT_TOKENS = 400   # 每块摘要的输出，按这个数预估
+PASTED_NAME = "粘贴的项目描述"
+UNNAMED = "未命名项目"
+SUMMARY_FIELDS = ("purpose", "facts")                              # 少了这些就算没读成
+SUMMARIES_MAX_TOKENS = 12000    # 所有摘要加起来的上限，超了就先截短 notes
 
 
 def materials_signature(zip_bytes: bytes | None, docs: list[tuple[str, bytes]],
                         pasted: str, user_note: str) -> str:
-    """项目材料的指纹。只有它变了才需要重新生成项目档案；
-    岗位和 JD 不在其中，所以只改它们时可以复用档案。"""
+    """项目材料的指纹。只有它变了才需要重新整理项目材料；
+    岗位和 JD 不在其中，所以只改它们时可以复用。"""
     h = hashlib.sha256()
     h.update(b"zip:" + (zip_bytes or b""))
     for name, data in sorted(docs):
@@ -35,12 +49,79 @@ def materials_signature(zip_bytes: bytes | None, docs: list[tuple[str, bytes]],
 
 @dataclass
 class BriefResult:
-    brief: dict
+    source_text: str = ""       # 用户自己写的描述，一字不改
+    code_text: str = ""         # 从代码库整理出的目录、依赖和文件摘要；没有代码时为空
+    project_name: str = UNNAMED
+    user_note: str = ""
     file_summaries: list[dict] = field(default_factory=list)
     included_files: list[str] = field(default_factory=list)
     skipped_files: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     tokens_used: int = 0
+
+    @property
+    def has_code(self) -> bool:
+        return bool(self.code_text)
+
+    @property
+    def ready(self) -> bool:
+        """材料是否可用：有原文，或者至少读成了一个文件。"""
+        return bool(self.source_text or self.code_text)
+
+    def material_text(self) -> str:
+        """放进报告和面试 prompt 的【项目材料】。"""
+        parts = []
+        if self.source_text:
+            parts.append("【候选人自己写的项目描述】（原文，数字和说法以这里为准）\n" + self.source_text)
+        if self.code_text:
+            parts.append("【从代码库读到的内容】（只读了一部分重要文件；描述里写了、这里没看到的，"
+                         "可能只是没读到，不要断言没实现）\n" + self.code_text)
+        if self.user_note:
+            parts.append("【候选人的补充说明】\n" + self.user_note)
+        return "\n\n".join(parts)
+
+
+def guess_project_name(text: str) -> str:
+    """从描述的开头猜项目名，不为此多调一次模型。猜不准就用「未命名项目」。"""
+    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    for ln in lines[:8]:
+        m = re.match(r"^[#>*\-\s]*项目(?:名称|名)\s*[*]*\s*[:：]\s*[*]*\s*(.+)$", ln)
+        if m:
+            return m.group(1).strip(" *#")[:40]
+    if lines:
+        first = re.sub(r"^(这是)?(我的)?项目(描述|介绍|经历|简介)?\s*[:：]?\s*", "", lines[0].lstrip("#>*- "))
+        first = first.strip(" *#")
+        if 0 < len(first) <= 30 and not re.search(r"[。，；！？]", first):
+            return first
+    return UNNAMED
+
+
+def _decode(data: bytes) -> str:
+    for enc in ("utf-8-sig", "gbk"):
+        try:
+            return data.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return data.decode("utf-8", errors="replace")
+
+
+def direct_brief(docs: list[tuple[str, bytes]], pasted: str, user_note: str,
+                 cfg: Settings) -> BriefResult | None:
+    """没有代码、文字又不长时，原文直接当材料用。太长或没有内容则返回 None，改走压缩。"""
+    parts, names = [], []
+    if pasted.strip():
+        parts.append(pasted.strip())
+        names.append(PASTED_NAME)
+    for name, data in docs:
+        text = _decode(data).strip()
+        if text:
+            parts.append(f"（以下来自文档 {name}）\n{text}" if parts or len(docs) > 1 else text)
+            names.append(name)
+    text = "\n\n".join(parts)
+    if not text or len(text) > cfg.direct_text_chars:
+        return None
+    return BriefResult(source_text=text, project_name=guess_project_name(text),
+                       user_note=user_note.strip(), included_files=names)
 
 
 def chunk_text(text: str, chunk_chars: int, overlap: int) -> list[str]:
@@ -62,106 +143,135 @@ def _fallback_summary(rel: str, reason: str) -> dict:
         "key_symbols": [],
         "tech": [],
         "exposed": "",
+        "facts": [],
         "notes": f"仅登记路径：{reason}",
     }
 
 
-def build_brief(scan: ScanResult, llm: LLM, cfg: Settings,
-                user_note: str = "",
-                pasted_text: str = "", progress_cb=None,
-                map_llm: LLM | None = None) -> BriefResult:
-    """map: 逐文件摘要 → reduce: 汇总项目档案。
+def _read_source(path: str) -> str | None:
+    try:
+        with open(path, "rb") as fh:
+            return _decode(fh.read(300_000))
+    except OSError:
+        return None
 
-    map_llm 用于逐文件摘要；不传则与 llm 相同。reduce 始终用 llm。
+
+def _as_list(v) -> list[str]:
+    """模型偶尔会把数组写成字符串，统一成列表。"""
+    if isinstance(v, list):
+        return [str(x) for x in v if x]
+    return [str(v)] if v else []
+
+
+def _merge_summaries(path: str, parts: list[dict]) -> dict:
+    """把同一个文件各块的摘要合成一条。"""
+    def uniq(key: str, limit: int) -> list[str]:
+        return list(dict.fromkeys(x for p in parts for x in _as_list(p.get(key))))[:limit]
+
+    return {
+        "path": path,
+        "purpose": next((p["purpose"] for p in parts if p.get("purpose")), ""),
+        "key_symbols": uniq("key_symbols", 10),
+        "tech": uniq("tech", 10),
+        "exposed": next((p["exposed"] for p in parts if p.get("exposed")), ""),
+        "facts": uniq("facts", 20),
+        "notes": " ".join(str(p["notes"]) for p in parts if p.get("notes")),
+    }
+
+
+def build_brief(scan: ScanResult, map_llm: LLM, cfg: Settings,
+                user_note: str = "", pasted_text: str = "",
+                progress_cb=None) -> BriefResult:
+    """给重要的文件逐个做摘要（并行），和目录、依赖、用户原文放在一起。
+
+    progress_cb(msg, done, total) 只在调用方所在的线程里触发。
     """
-    map_llm = map_llm or llm
-    res = BriefResult(brief={})
-    selected = selected_files(scan, cfg.max_files)
+    pasted_text = pasted_text.strip()
+    res = BriefResult(user_note=user_note.strip())
 
-    budget = cfg.map_token_budget
-    used = 0
-    summaries: list[dict] = []
-
-    # 用户粘贴的材料（简历片段/README/项目描述）作为最高优先级的一条"文件"
-    if pasted_text.strip():
-        for i, ch in enumerate(chunk_text(pasted_text, cfg.chunk_chars * 2, 0), 1):
-            if est_tokens(ch) > budget:
-                res.notes.append(f"粘贴材料第 {i} 段超出预算，已截断")
-                ch = ch[:budget]
-            prompt = FILE_SUMMARY_PROMPT.format(tree=scan.tree_text[:2000],
-                                                 path=f"用户粘贴材料(第{i}段)", content=ch)
-            data = map_llm.chat_json([{"role": "user", "content": prompt}])
-            data["path"] = f"用户粘贴材料(第{i}段)"
-            summaries.append(data)
-            used += est_tokens(ch) + 400
-            res.included_files.append(data["path"])
-            if progress_cb:
-                progress_cb("map", f"已读：{data['path']}")
-
-    for f in selected:
-        if used >= budget:
-            res.skipped_files.append(f.path)
-            summaries.append(_fallback_summary(f.path, f"预算用尽（{f.reason}）"))
-            continue
-        txt = None
-        try:
-            with open(os.path.join(scan.root, f.path), "rb") as fh:
-                raw = fh.read(300_000)
-            for enc in ("utf-8", "gbk", "latin-1"):
-                try:
-                    txt = raw.decode(enc)
-                    break
-                except UnicodeDecodeError:
-                    continue
-        except OSError:
-            continue
+    # ---- 1. 列出要读的材料：(名字, 分块, 附加信息) ----
+    sources: list[tuple[str, list[str], dict]] = []
+    if pasted_text and len(pasted_text) <= cfg.direct_text_chars:
+        res.source_text = pasted_text          # 原样保留，不做摘要
+        res.included_files.append(PASTED_NAME)
+    elif pasted_text:
+        sources.append((PASTED_NAME, chunk_text(pasted_text, cfg.chunk_chars * 2, 0), {}))
+    for f in selected_files(scan, cfg.max_files):
+        txt = _read_source(os.path.join(scan.root, f.path))
         if txt is None:
             res.skipped_files.append(f.path)
             continue
         chunks = chunk_text(txt, cfg.chunk_chars, cfg.chunk_overlap)[: cfg.max_chunks_per_file]
-        merged = {"path": f.path, "purpose": "", "key_symbols": [], "tech": [],
-                  "exposed": "", "notes": ""}
-        for j, ch in enumerate(chunks):
-            if used >= budget:
+        sources.append((f.path, chunks, {"reason": f.reason, "lines": f.lines}))
+
+    # ---- 2. 先按预算排好读哪些块，再统一发出去 ----
+    planned = 0
+    jobs: list[tuple[int, int, str, int]] = []   # (第几份材料, 第几块, prompt, 预估 token)
+    for si, (name, chunks, _) in enumerate(sources):
+        for ci, ch in enumerate(chunks):
+            if planned >= cfg.map_token_budget:
                 break
-            prompt = FILE_SUMMARY_PROMPT.format(tree=scan.tree_text[:2000],
-                                                 path=f"{f.path}（块 {j + 1}/{len(chunks)}）",
-                                                 content=ch)
-            data = map_llm.chat_json([{"role": "user", "content": prompt}])
-            used += est_tokens(prompt) + est_tokens(json.dumps(data, ensure_ascii=False))
-            merged["purpose"] = merged["purpose"] or data.get("purpose", "")
-            merged["key_symbols"] += data.get("key_symbols", []) [:8]
-            merged["tech"] += data.get("tech", [])[:8]
-            merged["exposed"] = merged["exposed"] or data.get("exposed", "")
-            merged["notes"] = (merged["notes"] + " " + data.get("notes", "")).strip()
-            if progress_cb:
-                progress_cb("map", f"已读：{f.path}（{j + 1}/{len(chunks)}）")
-        merged["key_symbols"] = list(dict.fromkeys(merged["key_symbols"]))[:10]
-        merged["tech"] = list(dict.fromkeys(merged["tech"]))[:10]
-        merged["reason"] = f.reason
-        merged["lines"] = f.lines
-        summaries.append(merged)
-        res.included_files.append(f.path)
+            prompt = FILE_SUMMARY_PROMPT.format(
+                tree=scan.tree_text[:2000],
+                path=f"{name}（块 {ci + 1}/{len(chunks)}）", content=ch)
+            cost = est_tokens(prompt) + SUMMARY_OUT_TOKENS
+            jobs.append((si, ci, prompt, cost))
+            planned += cost
 
-    res.file_summaries = summaries
-    res.tokens_used = used
+    # ---- 3. 并行读 ----
+    results: dict[int, dict[int, dict]] = {}
+    failures: list[tuple[int, Exception]] = []
+    if jobs:
+        with ThreadPoolExecutor(max_workers=max(1, cfg.map_concurrency)) as pool:
+            futures = {
+                pool.submit(map_llm.chat_json, [{"role": "user", "content": prompt}],
+                            label=f"读文件：{sources[si][0]}", required=SUMMARY_FIELDS): (si, ci)
+                for si, ci, prompt, _ in jobs
+            }
+            for done, fut in enumerate(as_completed(futures), 1):
+                si, ci = futures[fut]
+                try:
+                    data = fut.result()
+                    if "_raw" in data:
+                        raise ValueError(f"模型没有按格式返回 {sources[si][0]} 的摘要")
+                    results.setdefault(si, {})[ci] = data
+                except Exception as e:     # 个别文件失败不影响其它文件
+                    failures.append((si, e))
+                if progress_cb:
+                    progress_cb(f"已读 {done}/{len(jobs)}：{sources[si][0]}", done, len(jobs))
+        if len(failures) == len(jobs):     # 全部失败多半是 key 或网络问题，直接报出来
+            raise failures[0][1]
 
-    # ---- reduce ----
-    deps_str = "\n".join(f"### {k}\n{v[:1200]}" for k, v in list(scan.dep_hints.items())[:6]) or "（无）"
-    sums_str = json.dumps(summaries, ensure_ascii=False)
-    # 摘要自身也控长：整体超过 ~12k tokens 就截断 notes
-    if est_tokens(sums_str) > 12000:
-        for s in summaries:
+    failed_names = {sources[si][0] for si, _ in failures}
+    summaries: list[dict] = []
+    for si, (name, _, extra) in enumerate(sources):
+        parts = [results[si][ci] for ci in sorted(results.get(si, {}))]
+        if parts:
+            summaries.append({**_merge_summaries(name, parts), **extra})
+            res.included_files.append(name)
+        else:
+            reason = "读取失败" if name in failed_names else "预算用尽"
+            summaries.append(_fallback_summary(name, reason))
+            res.skipped_files.append(name)
+    for name in sorted(failed_names):
+        res.notes.append(f"{name} 有部分内容读取失败，报告可能没覆盖到")
+
+    # ---- 4. 拼成材料 ----
+    if est_tokens(json.dumps(summaries, ensure_ascii=False)) > SUMMARIES_MAX_TOKENS:
+        for s in summaries:     # 只截短 notes，facts 不动，那里是指标
             s["notes"] = (s.get("notes") or "")[:300]
-        sums_str = json.dumps(summaries, ensure_ascii=False)
-
-    prompt = BRIEF_PROMPT.format(
-        tree=scan.tree_text[:3000], deps=deps_str, file_summaries=sums_str,
-        user_note=(user_note or "（无）")[:2000],
-    )
-    brief = llm.chat_json([{"role": "user", "content": prompt}])
-    if "_raw" in brief:
-        res.notes.append("项目档案 JSON 解析失败，原文已保存到 brief['_raw']")
-    res.brief = brief
-    res.tokens_used = used + est_tokens(prompt) + est_tokens(json.dumps(brief, ensure_ascii=False))
+    res.file_summaries = summaries
+    if results:
+        deps = "\n".join(f"### {k}\n{v[:1200]}" for k, v in list(scan.dep_hints.items())[:6])
+        res.code_text = "\n\n".join([
+            "目录结构：\n" + scan.tree_text[:3000],
+            "依赖与配置文件：\n" + (deps or "（无）"),
+            "各文件摘要：\n" + "\n".join(json.dumps(s, ensure_ascii=False) for s in summaries),
+        ])
+    res.project_name = guess_project_name(pasted_text)
+    if res.project_name == UNNAMED:
+        readme = next((v for k, v in sorted(scan.dep_hints.items(), key=lambda kv: kv[0].count("/"))
+                       if os.path.basename(k).lower() == "readme.md"), "")
+        res.project_name = guess_project_name(readme)
+    res.tokens_used = planned
     return res

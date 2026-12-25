@@ -1,4 +1,4 @@
-"""离线自测：用 FakeLLM 跑通 扫描 → 档案 → 报告 → 拷打 全链路，不需要 API key。"""
+"""离线自测：用 FakeLLM 跑通 整理材料 → 报告 → 模拟面试 整个流程，不需要 API key。"""
 from __future__ import annotations
 
 import json
@@ -6,13 +6,17 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from core.brief import build_brief, materials_signature
-from core.config import Settings
+from core.brief import (UNNAMED, build_brief, direct_brief, guess_project_name,
+                        materials_signature)
+from core.config import Settings, thinking_for
 from core.interviewer import InterviewSession
-from core.reports import generate_reports, bundle_to_markdown
+from core.llm import LLM, parse_json_object
+from core.prompts import FACT_RULES
+from core.reports import bundle_to_markdown, generate_reports, stream_reports
 from core.scanner import scan_project, safe_extract_zip
 from core.target import JD_MAX_CHARS, JobTarget
 
@@ -24,7 +28,7 @@ class FakeLLM:
         self.calls = 0
         self.prompts = []
 
-    def chat(self, messages, temperature=None, response_format=None):
+    def chat(self, messages, temperature=None, response_format=None, label=""):
         self.calls += 1
         p = messages[-1]["content"]
         self.prompts.append(p)
@@ -40,32 +44,18 @@ class FakeLLM:
             return "先说说你这个订单防超卖是怎么做的？"
         return json.dumps({"project_name": "Campus Mart"}, ensure_ascii=False)
 
-    def chat_json(self, messages, temperature=None):
+    def chat_stream(self, messages, temperature=None, label=""):
+        text = self.chat(messages, temperature)
+        for i in range(0, len(text), 7):
+            yield text[i:i + 7]
+
+    def chat_json(self, messages, temperature=None, label="", required=()):
         self.calls += 1
         p = messages[-1]["content"]
         self.prompts.append(p)
         if "文件路径" in p:
             return {"purpose": "占位摘要", "key_symbols": ["f"], "tech": ["python"],
-                    "exposed": "", "notes": "可疑点"}
-        if "项目档案" in p:
-            return {
-                "project_name": "Campus Mart",
-                "one_liner": "校园二手交易平台",
-                "tech_stack": ["FastAPI", "PostgreSQL", "Redis", "Celery", "Vue3"],
-                "modules": [{"name": "api", "role": "路由", "key_files": ["app/api/order.py"],
-                             "depends_on": ["service"]},
-                            {"name": "service", "role": "业务", "key_files": ["app/service/order_service.py"],
-                             "depends_on": ["model"]}],
-                "flows": [{"name": "下单支付", "steps": ["加锁", "扣库存", "支付回调"], "files": ["app/service/order_service.py"]}],
-                "architecture_notes": "三层架构",
-                "mermaid": "flowchart TD\n  API --> Service --> DB",
-                "hard_points": [{"point": "防超卖", "why_hard": "并发", "where": "order_service.py",
-                                 "evidence": "Redis 锁 + version 乐观锁"}],
-                "highlights": [{"point": "延迟双删", "why": "缓存一致"}],
-                "likely_questions": [{"topic": "Redis 分布式锁", "question": "锁超时怎么办",
-                                      "anchor": "order_service.create_order",
-                                      "answer_outline": ["超时=锁失效", "看门狗", "续期"]}],
-            }
+                    "exposed": "", "facts": ["锁超时 5 秒"], "notes": "可疑点"}
         return {}
 
 
@@ -86,18 +76,20 @@ def test_pipeline():
     cfg = Settings()
     llm = FakeLLM()
     br = build_brief(scan, llm, cfg, user_note="重点讲订单")
-    assert br.brief["project_name"] == "Campus Mart"
+    assert br.project_name.startswith("Campus Mart"), br.project_name      # 取自 README 标题
     assert len(br.included_files) > 0
+    assert br.has_code and br.ready
+    assert "锁超时 5 秒" in br.material_text()    # 文件里的数字要传到报告
     print("   included:", len(br.included_files), "skipped:", len(br.skipped_files))
 
     target = JobTarget("后端开发")
-    bundle = generate_reports(br.brief, target, ["arch", "hard", "grill_q"], llm)
+    bundle = generate_reports(br, target, ["arch", "hard", "grill_q"], llm)
     assert len(bundle.contents) == 3, bundle.errors
     md = bundle_to_markdown(bundle, {"project_name": "Campus Mart", "target": target.label(), "time": "now"})
     assert "技术栈八股清单" in md
     print("   md len:", len(md))
 
-    sess = InterviewSession(brief=br.brief, target=target, llm=llm)
+    sess = InterviewSession(material=br.material_text(), target=target, llm=llm)
     q = sess.start()
     assert q
     out = sess.answer("我用 Redis 分布式锁加乐观锁")
@@ -116,25 +108,25 @@ def test_jd_target():
     scan = scan_project(root, max_files=30)
     llm = FakeLLM()
     br = build_brief(scan, llm, Settings(), user_note="")
-    # 岗位和 JD 不进项目档案
+    # 岗位和 JD 不参与整理项目材料
     assert all("Kafka" not in p for p in llm.prompts)
 
     # 没有 JD：八股清单不出第二部分
     llm.prompts.clear()
-    generate_reports(br.brief, JobTarget("后端开发"), ["grill_q"], llm)
+    generate_reports(br, JobTarget("后端开发"), ["grill_q"], llm)
     assert "JD 核心要求、项目未涉及" not in llm.prompts[-1]
 
     # 有 JD：JD 原文和第二部分都进 prompt，岗位留空时让模型从 JD 推断
     tgt = JobTarget("", JD)
     llm.prompts.clear()
-    generate_reports(br.brief, tgt, ["grill_q"], llm)
+    generate_reports(br, tgt, ["grill_q"], llm)
     assert "JD 核心要求、项目未涉及" in llm.prompts[-1] and "Kafka" in llm.prompts[-1]
     assert "请从 JD 推断" in llm.prompts[-1]
     assert tgt.label() == "未填写岗位 · 已附 JD"
     assert len(JobTarget("", "x" * 5000).jd) == JD_MAX_CHARS
 
     # 模拟面试：有 JD 时第 3、6 题问 JD 技能，评分规则跟着上一题的题型走
-    sess = InterviewSession(brief=br.brief, target=tgt, llm=llm)
+    sess = InterviewSession(material=br.material_text(), target=tgt, llm=llm)
     sess.start()
     for _ in range(5):
         sess.answer("我的回答")
@@ -147,13 +139,203 @@ def test_jd_target():
     assert "JD 技能题平均" in summ and "项目题平均" in summ
 
     # 没有 JD：全是项目题，小结不分题型
-    sess2 = InterviewSession(brief=br.brief, target=JobTarget("后端开发"), llm=llm)
+    sess2 = InterviewSession(material=br.material_text(), target=JobTarget("后端开发"), llm=llm)
     sess2.start()
     for _ in range(5):
         sess2.answer("我的回答")
     assert set(sess2.question_kinds) == {"project"}
     assert "JD 技能题平均" not in sess2.summary()
     print("   jd ok, kinds:", sess.question_kinds)
+
+
+DESC = """千言 · AI 智能助手
+项目介绍：基于 LangChain4j 的技术文档问答 Agent，知识库 746 条 Q&A。
+- 混合检索：Hit@1 0.47→0.69，上下文精确率 0.83→0.92。
+- 会话记忆：Redis + MemoryId，滑动窗口 20 条。"""
+
+
+def test_text_only():
+    """只有文字：原文直用，不压缩，数字不能丢；没有 JD 也要带防编造规则。"""
+    llm, cfg = FakeLLM(), Settings()
+    br = direct_brief([], DESC, "我是校招", cfg)
+    assert br is not None and br.ready and not br.has_code
+    assert llm.calls == 0 and br.project_name == "千言 · AI 智能助手"
+
+    bundle = generate_reports(br, JobTarget("Agent 开发"), ["arch", "hard", "grill_q"], llm)
+    assert not bundle.errors and llm.calls == 3
+    for p in llm.prompts:
+        for fact in ("746", "0.47→0.69", "0.83→0.92", "MemoryId", "20 条", "我是校招"):
+            assert fact in p, fact
+        assert FACT_RULES in p
+        assert "关键文件" not in p            # 没有代码，就不该让模型填文件路径
+        assert "对应 JD" not in p             # 没有 JD，就不该让模型标注对应关系
+
+    sess = InterviewSession(material=br.material_text(), target=JobTarget(), llm=llm)
+    sess.start()
+    sess.answer("回答")
+    assert all("0.47→0.69" in p for p in llm.prompts[-2:])
+
+    # 文档和粘贴的文字合在一起；太长或没有内容时改走压缩
+    two = direct_brief([("简历.md", "用了 Kafka".encode("gbk"))], DESC, "", cfg)
+    assert "用了 Kafka" in two.source_text and "746" in two.source_text
+    assert direct_brief([], "长" * (cfg.direct_text_chars + 1), "", cfg) is None
+    assert direct_brief([], "  ", "", cfg) is None
+    print("   text-only ok, model calls:", 3)
+
+
+def test_code_keeps_description():
+    """有代码时，用户写的描述也要原样传到报告里，并且不为它多调一次摘要。"""
+    root = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "sample", "demo-app"))
+    llm = FakeLLM()
+    ticks = []
+    br = build_brief(scan_project(root), llm, Settings(), pasted_text=DESC,
+                     progress_cb=lambda msg, done, total: ticks.append((done, total)))
+    assert llm.calls == 9                     # 9 个文件各一次，没有别的调用
+    assert ticks == [(i, 9) for i in range(1, 10)]
+    assert br.project_name == "千言 · AI 智能助手"      # 用户写的名字优先于 README
+    assert "0.47→0.69" in br.material_text() and "order_service.py" in br.material_text()
+    llm.prompts.clear()
+    generate_reports(br, JobTarget(), ["arch"], llm)
+    assert "关键文件" in llm.prompts[0]
+    print("   code + description ok")
+
+
+def test_map_failures():
+    root = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "sample", "demo-app"))
+
+    class Flaky(FakeLLM):
+        bad = "文件路径：app/main.py"
+
+        def chat_json(self, messages, temperature=None, label="", required=()):
+            if self.bad in messages[-1]["content"]:
+                raise TimeoutError("超时")
+            return super().chat_json(messages)
+
+    br = build_brief(scan_project(root), Flaky(), Settings())
+    assert br.ready and "app/main.py" in br.skipped_files and len(br.included_files) == 8
+    assert any("app/main.py" in n for n in br.notes)
+
+    dead = Flaky()
+    dead.bad = "文件路径"                      # 全部失败：把错误报出来，不能装作成功
+    try:
+        build_brief(scan_project(root), dead, Settings())
+        raise AssertionError("全部失败时应该报错")
+    except TimeoutError:
+        pass
+
+    tight = build_brief(scan_project(root), FakeLLM(), Settings(map_token_budget=1500))
+    assert 0 < len(tight.included_files) < 9 and len(tight.included_files) + len(tight.skipped_files) == 9
+    print("   failures ok, tight budget read:", len(tight.included_files))
+
+
+def test_stream_reports():
+    br = direct_brief([], DESC, "", Settings())
+    every = ["arch", "hard", "grill_q"]
+
+    # 三份必须同时在跑：互相等到齐了才放行，如果是排队执行就会超时报错
+    class Together(FakeLLM):
+        gate = threading.Barrier(3, timeout=5)
+
+        def chat_stream(self, messages, temperature=None, label=""):
+            self.gate.wait()
+            yield from super().chat_stream(messages)
+
+    live, done = {}, {}
+    for ev in stream_reports(br, JobTarget(), every, Together()):
+        assert ev.kind != "error", ev.text
+        if ev.kind == "delta":
+            live[ev.report] = live.get(ev.report, "") + ev.text
+        else:
+            done[ev.report] = ev.text
+    assert set(done) == set(every)
+    assert all(live[t].strip() == done[t] for t in every)
+
+    # 一份失败，另外两份照常
+    class OneBad(FakeLLM):
+        def chat_stream(self, messages, temperature=None, label=""):
+            if label == "难点和亮点":
+                raise RuntimeError("限流")
+            yield from super().chat_stream(messages)
+
+    b = generate_reports(br, JobTarget(), every, OneBad())
+    assert set(b.contents) == {"arch", "grill_q"} and "限流" in b.errors["hard"]
+
+    # 用户中途离开：后台要停下来，不能一直花 token
+    stopped = threading.Event()
+
+    class Endless(FakeLLM):
+        def chat_stream(self, messages, temperature=None, label=""):
+            try:
+                while True:
+                    yield "字"
+            finally:
+                stopped.set()
+
+    gen = stream_reports(br, JobTarget(), ["arch"], Endless())
+    next(gen)
+    gen.close()
+    assert stopped.wait(5), "停止读取后，后台线程没有停"
+    print("   streaming ok")
+
+
+def test_json_format():
+    need = ("project_name", "facts")
+    good = '{"project_name": "A", "facts": []}'
+    assert parse_json_object(good, need)["project_name"] == "A"
+    assert parse_json_object("[" + good + "]", need)["project_name"] == "A"       # 被数组包了一层
+    assert parse_json_object("```json\n" + good + "\n```", need)["project_name"] == "A"
+    assert parse_json_object('[{"question": "出题了"}]', need) is None            # 答非所问
+    assert parse_json_object("不是 JSON", need) is None
+
+    class Scripted(LLM):
+        """不联网，按顺序返回准备好的回答。"""
+        def __init__(self, *replies):
+            super().__init__("fake", "", "fake")
+            self.replies, self.seen = list(replies), []
+
+        def chat(self, messages, temperature=None, response_format=None, label=""):
+            self.seen.append(messages)
+            return self.replies.pop(0)
+
+    ask = [{"role": "user", "content": "整理"}]
+    llm = Scripted('[{"question": "出题了"}]', good)
+    assert llm.chat_json(ask, required=need)["project_name"] == "A"
+    assert "project_name" in llm.seen[1][-1]["content"] and len(ask) == 1         # 重答时说明缺什么
+    assert "_raw" in Scripted("坏", "还是坏").chat_json(ask, required=need)
+
+    # 摘要一直不合格：算作没读成，坏数据不往下传
+    class BadMap(FakeLLM):
+        def chat_json(self, messages, temperature=None, label="", required=()):
+            return {"_raw": "坏数据"}
+
+    scan = scan_project(os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "sample", "demo-app")))
+    try:
+        build_brief(scan, BadMap(), Settings())
+        raise AssertionError("一个文件都没读成时应该报错")
+    except ValueError:
+        pass
+    empty = build_brief(scan_project(tempfile.mkdtemp()), FakeLLM(), Settings())
+    assert not empty.ready                    # 空项目：不可用，页面会提示
+    print("   json format ok")
+
+
+def test_thinking():
+    assert thinking_for("qwen4-max", None) is False      # 千问默认关掉，不然首字很慢
+    assert thinking_for("qwen4-max", True) is True       # 明确设置了就听用户的
+    assert thinking_for("gpt-4o-mini", None) is None     # 别的模型不传这个参数
+    print("   thinking ok")
+
+
+def test_guess_name():
+    for text, want in [
+        ("# 校园二手平台\n介绍……", "校园二手平台"),
+        ("项目名称：千言\n技术栈：Java", "千言"),
+        ("这是项目描述千言 · AI 智能助手\n项目介绍：……", "千言 · AI 智能助手"),
+        ("我做了一个基于 FastAPI 的平台，支持下单和支付。", UNNAMED),
+        ("", UNNAMED),
+    ]:
+        assert guess_project_name(text) == want, (text, guess_project_name(text))
+    print("   names ok")
 
 
 def test_materials_signature():
@@ -183,7 +365,14 @@ def test_zip():
 if __name__ == "__main__":
     print("test_scan"); test_scan()
     print("test_pipeline"); test_pipeline()
+    print("test_text_only"); test_text_only()
+    print("test_code_keeps_description"); test_code_keeps_description()
+    print("test_map_failures"); test_map_failures()
+    print("test_stream_reports"); test_stream_reports()
+    print("test_json_format"); test_json_format()
+    print("test_thinking"); test_thinking()
+    print("test_guess_name"); test_guess_name()
     print("test_jd_target"); test_jd_target()
     print("test_materials_signature"); test_materials_signature()
     print("test_zip"); test_zip()
-    print("ALL OK, fake calls:", FakeLLM().calls)
+    print("ALL OK")
