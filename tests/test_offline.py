@@ -12,13 +12,19 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.brief import (UNNAMED, build_brief, direct_brief, guess_project_name,
                         materials_signature)
+from core.cards import CardParser, cards_to_markdown
 from core.config import Settings, thinking_for
-from core.interviewer import InterviewSession
+from core.interviewer import InterviewSession, parse_reply
 from core.llm import LLM, parse_json_object
-from core.prompts import FACT_RULES
+from core.prompts import ASK_ONE, FACT_RULES, TODO_MARK, TODO_SKIP
 from core.reports import bundle_to_markdown, generate_reports, stream_reports
 from core.scanner import scan_project, safe_extract_zip
 from core.target import JD_MAX_CHARS, JobTarget
+
+
+CARD_LINES = """{"level": "必答", "topic": "Redis", "question": "延迟双删为什么要删两次？", "points": ["防止旧值回写"], "anchor": "cache_service"}
+{"level": "加分", "topic": "Docker", "question": "镜像为什么要分层？", "points": ["复用缓存", "减小体积"], "anchor": "部署"}
+"""
 
 
 class FakeLLM:
@@ -33,13 +39,13 @@ class FakeLLM:
         p = messages[-1]["content"]
         self.prompts.append(p)
         if "【点评】" in p or "模拟面试" in p:
-            return "【点评】回答说得对，但没有提具体实现。\n【追问】那这个锁超时了会怎样？\n【本轮评分】6/10（缺少细节）"
+            return "【点评】回答说得对，但没有提具体实现。\n【追问】那这个锁超时了会怎样？\n【本轮评分】6/10"
         if "生成架构" in p or "项目架构梳理" in p:
             return "# 项目架构梳理：Campus Mart\n\n## 1. 全貌\n校园二手交易平台。\n\n## 2. 架构图\n```mermaid\nflowchart TD\n  API --> Service --> DB\n```\n\n## 3. 模块职责\n|模块|职责|\n|-|-|\n|api|路由|\n"
         if "难点与亮点" in p:
             return "# 难点与亮点\n## 一、难点\n### 难点 1：防超卖\n- **难在哪**：并发下单\n- **我怎么答**：我用分布式锁+乐观锁\n"
-        if "技术栈八股清单" in p or "| # | 知识点 |" in p:
-            return "# 技术栈八股清单\n\n| # | 知识点 | 问题 | 项目锚点 | 答题要点 |\n|---|--------|------|----------|----------|\n| 1 | Redis | 双删延迟为什么 | cache_service | 防半旧值 |\n"
+        if "技术栈八股卡片" in p:
+            return CARD_LINES
         if "模拟面试拷打" in p:
             return "先说说你这个订单防超卖是怎么做的？"
         return json.dumps({"project_name": "Campus Mart"}, ensure_ascii=False)
@@ -86,7 +92,8 @@ def test_pipeline():
     bundle = generate_reports(br, target, ["arch", "hard", "grill_q"], llm)
     assert len(bundle.contents) == 3, bundle.errors
     md = bundle_to_markdown(bundle, {"project_name": "Campus Mart", "target": target.label(), "time": "now"})
-    assert "技术栈八股清单" in md
+    assert "技术栈八股清单" in md and "延迟双删为什么要删两次？" in md
+    assert [c.topic for c in bundle.cards] == ["Redis", "Docker"]
     print("   md len:", len(md))
 
     sess = InterviewSession(material=br.material_text(), target=target, llm=llm)
@@ -114,13 +121,13 @@ def test_jd_target():
     # 没有 JD：八股清单不出第二部分
     llm.prompts.clear()
     generate_reports(br, JobTarget("后端开发"), ["grill_q"], llm)
-    assert "JD 核心要求、项目未涉及" not in llm.prompts[-1]
+    assert "JD 要求" not in llm.prompts[-1]
 
     # 有 JD：JD 原文和第二部分都进 prompt，岗位留空时让模型从 JD 推断
     tgt = JobTarget("", JD)
     llm.prompts.clear()
     generate_reports(br, tgt, ["grill_q"], llm)
-    assert "JD 核心要求、项目未涉及" in llm.prompts[-1] and "Kafka" in llm.prompts[-1]
+    assert "JD 要求" in llm.prompts[-1] and "从项目引过去怎么说" in llm.prompts[-1] and "Kafka" in llm.prompts[-1]
     assert "请从 JD 推断" in llm.prompts[-1]
     assert tgt.label() == "未填写岗位 · 已附 JD"
     assert len(JobTarget("", "x" * 5000).jd) == JD_MAX_CHARS
@@ -169,11 +176,13 @@ def test_text_only():
         assert FACT_RULES in p
         assert "关键文件" not in p            # 没有代码，就不该让模型填文件路径
         assert "对应 JD" not in p             # 没有 JD，就不该让模型标注对应关系
+    # 三份报告互相看不到，【待你确认】只许一份标，不然同一件事会重复
+    assert sum(TODO_MARK in p for p in llm.prompts) == 1 and sum(TODO_SKIP in p for p in llm.prompts) == 2
 
     sess = InterviewSession(material=br.material_text(), target=JobTarget(), llm=llm)
     sess.start()
     sess.answer("回答")
-    assert all("0.47→0.69" in p for p in llm.prompts[-2:])
+    assert all("0.47→0.69" in p and ASK_ONE in p for p in llm.prompts[-2:])
 
     # 文档和粘贴的文字合在一起；太长或没有内容时改走压缩
     two = direct_brief([("简历.md", "用了 Kafka".encode("gbk"))], DESC, "", cfg)
@@ -240,15 +249,18 @@ def test_stream_reports():
             self.gate.wait()
             yield from super().chat_stream(messages)
 
-    live, done = {}, {}
+    live, done, cards = {}, {}, []
     for ev in stream_reports(br, JobTarget(), every, Together()):
         assert ev.kind != "error", ev.text
         if ev.kind == "delta":
             live[ev.report] = live.get(ev.report, "") + ev.text
+        elif ev.kind == "card":
+            cards.append(ev.card)
         else:
             done[ev.report] = ev.text
-    assert set(done) == set(every)
-    assert all(live[t].strip() == done[t] for t in every)
+    assert set(done) == set(every) and set(live) == {"arch", "hard"}
+    assert all(live[t].strip() == done[t] for t in live)
+    assert len(cards) == 2 and done["grill_q"] == cards_to_markdown(cards)
 
     # 一份失败，另外两份照常
     class OneBad(FakeLLM):
@@ -259,6 +271,13 @@ def test_stream_reports():
 
     b = generate_reports(br, JobTarget(), every, OneBad())
     assert set(b.contents) == {"arch", "grill_q"} and "限流" in b.errors["hard"]
+
+    # 八股一张卡片都没拆出来：要报错，不能显示成一份空的
+    class NoCards(FakeLLM):
+        def chat_stream(self, messages, temperature=None, label=""):
+            yield "抱歉，我没法出题。"
+
+    assert "grill_q" in generate_reports(br, JobTarget(), ["grill_q"], NoCards()).errors
 
     # 用户中途离开：后台要停下来，不能一直花 token
     stopped = threading.Event()
@@ -276,6 +295,46 @@ def test_stream_reports():
     gen.close()
     assert stopped.wait(5), "停止读取后，后台线程没有停"
     print("   streaming ok")
+
+
+def test_cards():
+    def parse(text, size):
+        p, out = CardParser(), []
+        for i in range(0, len(text), size):
+            out += p.feed(text[i:i + size])
+        return [c.topic for c in out], p.dropped
+
+    one, two = CARD_LINES.strip().splitlines()
+    bad = '{"level": "必答", "topic": "坏的", "question": "他说"好"吗？", "points": ["x"]}'
+    cases = [
+        (CARD_LINES, (["Redis", "Docker"], 0)),
+        ("好的，卡片如下：\n```json\n[" + one + ",\n" + two + "]\n```", (["Redis", "Docker"], 0)),
+        (json.dumps([json.loads(one), json.loads(two)], ensure_ascii=False, indent=2), (["Redis", "Docker"], 0)),
+        (one + "\n" + bad + "\n" + two, (["Redis", "Docker"], 1)),            # 中间一张写坏，不影响后面
+        (one + '\n{"topic": "没答案", "question": "？", "points": []}', (["Redis"], 1)),
+        (one + '\n{"level": "高频", "topic": "没写完', (["Redis"], 0)),
+        ("没有卡片", ([], 0)),
+    ]
+    for text, want in cases:
+        for size in (1, 7, 10_000):                                          # 切成多碎都一样
+            assert parse(text, size) == want, (text[:40], size, parse(text, size))
+
+    p = CardParser()
+    cards = p.feed(two + "\n" + one.replace("必答", "jd要求").replace("cache_service", "没用过 | 但是"))
+    md = cards_to_markdown(cards)
+    assert cards[1].level == "JD 要求" and "## JD 提到、项目未涉及" in md
+    assert "没用过 \\| 但是" in md                                             # 竖线不能把表格撑破
+    print("   cards ok")
+
+
+def test_reply():
+    r = parse_reply("【点评】说到了锁。\n【追问】锁超时了会怎样？\n【本轮评分】6.5/10（缺细节）")
+    assert (r.comment, r.question, r.score) == ("说到了锁。", "锁超时了会怎样？", 6.5)
+    r = parse_reply("【点评】还行。\n【追问】为什么？")                          # 漏了评分，问题也要拿得到
+    assert (r.question, r.score) == ("为什么？", None)
+    assert parse_reply("先说说防超卖怎么做的？").question == "先说说防超卖怎么做的？"
+    assert parse_reply("【点评】还行。\n【本轮评分】5/10").question == ""
+    print("   reply ok")
 
 
 def test_json_format():
@@ -369,6 +428,8 @@ if __name__ == "__main__":
     print("test_code_keeps_description"); test_code_keeps_description()
     print("test_map_failures"); test_map_failures()
     print("test_stream_reports"); test_stream_reports()
+    print("test_cards"); test_cards()
+    print("test_reply"); test_reply()
     print("test_json_format"); test_json_format()
     print("test_thinking"); test_thinking()
     print("test_guess_name"); test_guess_name()

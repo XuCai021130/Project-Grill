@@ -18,6 +18,7 @@ import streamlit as st
 
 from core.brief import (UNNAMED, BriefResult, build_brief, direct_brief,
                         materials_signature)
+from core.cards import cards_to_markdown
 from core.config import default_settings, thinking_for
 from core.interviewer import InterviewSession
 from core.llm import LLM, CallRecord
@@ -217,6 +218,9 @@ with tab_report:
                     painted[t] = now
                 continue
             bundle.apply(ev)
+            if ev.kind == "card":
+                boxes[t].markdown(cards_to_markdown(bundle.cards))
+                continue
             show_status()
             if ev.kind == "done":
                 boxes[t].markdown(ev.text)

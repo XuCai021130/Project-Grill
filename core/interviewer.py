@@ -13,11 +13,29 @@ import re
 from dataclasses import dataclass, field
 
 from .llm import LLM
-from .prompts import INTERVIEW_JUDGE_PROMPT, INTERVIEW_START_PROMPT, NEXT_RULES, SCORING_RULES
+from .prompts import (ASK_ONE, INTERVIEW_JUDGE_PROMPT, INTERVIEW_START_PROMPT, NEXT_RULES,
+                      SCORING_RULES)
 from .target import JobTarget
 
 SCORE_RE = re.compile(r"【本轮评分】\s*(\d+(?:\.\d+)?)\s*/\s*10")
+PART_RE = re.compile(r"【(点评|追问|本轮评分)】(.*?)(?=【(?:点评|追问|本轮评分)】|\Z)", re.S)
 JD_EVERY = 3  # 有 JD 时，第 3、6、9…… 个问题问 JD 技能
+
+
+@dataclass
+class Reply:
+    """面试官一轮说的话，拆开后界面可以把点评和分数放到回答旁边。"""
+    question: str
+    comment: str = ""
+    score: float | None = None
+
+
+def parse_reply(text: str) -> Reply:
+    """第一轮只有问题、没有标记，整段都是问题。"""
+    parts = {name: body.strip() for name, body in PART_RE.findall(text)}
+    m = SCORE_RE.search(text)
+    return Reply(question=parts.get("追问", "" if parts else text.strip()),
+                 comment=parts.get("点评", ""), score=float(m.group(1)) if m else None)
 
 
 @dataclass
@@ -42,6 +60,7 @@ class InterviewSession:
         prompt = INTERVIEW_START_PROMPT.format(
             material=self.material,
             target=self.target.prompt_block(),
+            ask_one=ASK_ONE,
         )
         q = self.llm.chat([{"role": "user", "content": prompt}], temperature=0.6, label="面试开场")
         self.round = 1
@@ -73,14 +92,15 @@ class InterviewSession:
             answer=answer,
             scoring_rule=SCORING_RULES[prev_kind],
             next_rule=NEXT_RULES[next_kind],
+            ask_one=ASK_ONE,
         )
         # 把上一问也带入，避免模型忘掉
         msg = f"你刚才问的问题是：{prev_q}\n\n{prompt}"
         out = self.llm.chat([{"role": "user", "content": msg}], temperature=0.6,
                             label=f"面试第 {self.round} 轮")
-        m = SCORE_RE.search(out)
-        if m:
-            self.scores.append(float(m.group(1)))
+        score = parse_reply(out).score
+        if score is not None:
+            self.scores.append(score)
             self.score_kinds.append(prev_kind)
         self.round += 1
         self.question_kinds.append(next_kind)
@@ -90,13 +110,8 @@ class InterviewSession:
     def current_question(self) -> str:
         for role, content in reversed(self.history):
             if role == "interviewer":
-                return self._extract_followup(content)
+                return parse_reply(content).question or content.strip()
         return ""
-
-    @staticmethod
-    def _extract_followup(text: str) -> str:
-        m = re.search(r"【追问】(.*?)【本轮评分】", text, re.S)
-        return m.group(1).strip() if m else text.strip()
 
     def _avg(self, kind: str | None = None) -> float | None:
         xs = [s for s, k in zip(self.scores, self.score_kinds) if kind is None or k == kind]
