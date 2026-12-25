@@ -36,6 +36,7 @@
   --hei:"Noto Sans SC","PingFang SC","Microsoft YaHei",sans-serif;
   --song:"Noto Serif SC","Source Han Serif SC","Songti SC","STSong","SimSun",serif;
   --x:clamp(20px,4.6vw,72px);
+  --opening:clamp(190px,31vh,320px);
   --t:2.4s;
   color-scheme:light;
   transition:--lit var(--t),--title var(--t),--title2 var(--t),--sheet var(--t),--ink var(--t),--ink2 var(--t),--hair var(--t),--accent var(--t),--onaccent var(--t),--bar var(--t),--metal var(--t),--metal2 var(--t),--wood1 var(--t),--wood2 var(--t),--cup1 var(--t),--cup2 var(--t),--cup3 var(--t),--warn var(--t),--field var(--t);
@@ -90,13 +91,16 @@ button{cursor:pointer}
 .foot{grid-column:1/-1;display:flex;gap:18px;font-size:14px;color:#f1e4d2}
 .foot button:hover{text-decoration:underline;text-underline-offset:4px}
 
-/* ---------- 其他页面：顶上一条窗景，下面是纸 ---------- */
-.strip{position:relative;height:162px;overflow:clip}
-.strip .time{top:auto;bottom:34px}
-.back{position:absolute;z-index:4;left:var(--x);bottom:34px;height:42px;display:flex;align-items:center;padding:0 16px;border-radius:8px;font-size:14.5px;color:var(--ink);background:color-mix(in srgb,var(--bar) 90%,transparent)}
+/* ---------- 其他页面：湖景固定在背后，纸从上面滚过去；字只印在不透明的纸上 ---------- */
+.scene{position:fixed;inset:0 0 auto;height:100lvh;pointer-events:none}
+:root:has(.scene) #lake{position:fixed}
+.horizon{position:absolute;top:calc(var(--opening) - 44px)}
+.opening{position:relative;height:var(--opening)}
+.back{position:absolute;z-index:4;left:var(--x);top:36px;height:42px;display:flex;align-items:center;padding:0 16px;border-radius:8px;font-size:14.5px;color:var(--ink);background:color-mix(in srgb,var(--bar) 90%,transparent)}
 .back:hover{color:var(--accent)}
-.sill{position:absolute;inset:auto 0 0;height:12px}
-.paper{position:relative;max-width:808px;margin:0 auto;padding:44px 24px 96px}
+.paper{position:relative;padding:0 24px 96px}
+.page{min-width:0;padding:40px 46px 56px;border-radius:5px;background:var(--sheet);box-shadow:0 1px 1px rgb(0 0 0/.18),0 14px 30px -6px rgb(20 10 4/.42),inset 0 0 0 1px rgb(255 214 160/calc(var(--lit)*.09))}
+.column{max-width:852px;min-height:52vh;margin:0 auto}
 .paper h1{font:600 34px/1.35 var(--song);overflow-wrap:anywhere}
 .paper h2{font:600 22px/1.4 var(--song)}
 
@@ -129,12 +133,10 @@ progress::-webkit-progress-value{background:var(--accent);transition:width .4s}
 progress::-moz-progress-bar{background:var(--accent)}
 
 /* 左边目录，中间正文，右边小票；放不下时小票挪到文末，再窄目录收到顶上 */
-.paper.wide{max-width:none;padding-inline:min(var(--x),32px)}
-.column{max-width:760px;margin:0 auto}
-.report{display:grid;grid-template-columns:250px minmax(0,760px) 250px;justify-content:center;gap:0 40px;align-items:start}
-.toc{position:sticky;top:28px;font-size:14.5px;line-height:1.5}
+.report{display:grid;grid-template-columns:244px minmax(0,852px) 250px;justify-content:center;gap:28px 26px;align-items:start}
+.toc{position:sticky;top:28px;padding:16px 8px 16px 16px;border-radius:5px;font-size:14.5px;line-height:1.5;background:var(--sheet);box-shadow:0 1px 1px rgb(0 0 0/.18),0 14px 30px -6px rgb(20 10 4/.42),inset 0 0 0 1px rgb(255 214 160/calc(var(--lit)*.09))}
 .toc-bar{display:none}
-.toc ol{max-height:calc(100dvh - 56px);overflow-y:auto;scrollbar-width:thin;padding-right:6px}
+.toc ol{max-height:calc(100dvh - 88px);overflow-y:auto;scrollbar-width:thin;padding-right:6px}
 .toc a{display:block;padding:4px 10px;border-left:2px solid var(--hair);color:var(--ink2)}
 .toc a:hover{color:var(--ink)}
 .toc a[aria-current]{color:var(--accent);border-color:var(--accent);font-weight:500}
@@ -215,16 +217,16 @@ progress::-moz-progress-bar{background:var(--accent)}
 
 /* 浏览器画不了湖面时，用静态的天色和桌面顶上 */
 .flat #lake{display:none}
-.flat .view,.flat .strip{background:linear-gradient(#8fb3c4,#eef0e6 65%,#8fabae 65.3%,#6f9093)}
+.flat .view,.flat .scene{background:linear-gradient(#8fb3c4,#eef0e6 65%,#8fabae 65.3%,#6f9093)}
 .flat .desk{background:linear-gradient(#a08c7b,#5e4636 60%)}
-.flat[data-t=dusk] :is(.view,.strip){background:linear-gradient(#3d4a74,#8e627c 32%,#f0966c 54%,#ffcd8e 65%,#a8697a 65.3%,#54426a)}
+.flat[data-t=dusk] :is(.view,.scene){background:linear-gradient(#3d4a74,#8e627c 32%,#f0966c 54%,#ffcd8e 65%,#a8697a 65.3%,#54426a)}
 .flat[data-t=dusk] .desk{background:linear-gradient(#a8693f,#45291d 60%)}
-.flat[data-t=night] :is(.view,.strip){background:linear-gradient(#060d1c,#1b334a 54%,#2e4c60 65%,#16293b 65.3%,#0a1524)}
+.flat[data-t=night] :is(.view,.scene){background:linear-gradient(#060d1c,#1b334a 54%,#2e4c60 65%,#16293b 65.3%,#0a1524)}
 .flat[data-t=night] .desk{background:linear-gradient(#5d4129,#2a1b13 60%)}
 
 @media(max-width:1399px){
-  .report{grid-template-columns:228px minmax(0,760px);gap:0 48px}
-  .receipt{grid-column:2;position:static;width:100%;max-width:420px;margin:52px auto 0}
+  .report{grid-template-columns:236px minmax(0,852px)}
+  .receipt{grid-column:2;position:static;width:100%;max-width:420px;margin:0 auto}
   .slip{max-height:none}
 }
 @media(max-width:1099px){.desk{grid-template-columns:minmax(0,1fr) 120px}.cup{width:112px;right:var(--x);top:-22px}.lamp,.chair{left:52%}}
@@ -238,16 +240,18 @@ progress::-moz-progress-bar{background:var(--accent)}
   .desk{grid-template-columns:minmax(0,1fr);padding-top:32px;padding-bottom:26px}.sheets{grid-template-columns:minmax(0,1fr);gap:14px}
   .sheet{padding:18px 20px 20px}.btn{padding:0 15px}.do{gap:8px}
   .cup{display:none}
-  .strip{height:176px}
-  .strip .time{bottom:24px;right:20px}.back{bottom:auto;top:24px;height:44px}
-  .paper{padding-top:32px}.paper h1{font-size:28px}
+  .opening .time{top:auto;bottom:22px;right:20px}.back{top:24px;height:44px}
+  .paper{padding-inline:0}.paper h1{font-size:28px}
+  .page{padding:28px 20px 40px;border-radius:0}
 }
 @media(max-width:999px){
-  .report{display:block;max-width:760px;margin:0 auto}
-  .toc{z-index:5;top:0;margin:0 calc(min(var(--x),32px)*-1) 24px;background:var(--sheet);border-bottom:1px solid var(--hair)}
-  .toc-bar{display:flex;gap:14px;width:100%;padding:11px var(--x);text-align:left;color:var(--ink2)}
+  .report{display:block;max-width:852px;margin:0 auto}
+  .toc{z-index:5;top:0;padding:0;border-radius:0;box-shadow:none;border-bottom:1px solid var(--hair)}
+  .report .page{border-radius:0}
+  .receipt{margin-top:28px}
+  .toc-bar{display:flex;gap:14px;width:100%;padding:11px 20px;text-align:left;color:var(--ink2)}
   .toc-bar b{color:var(--ink);font-weight:500}
-  .toc ol{display:none;position:absolute;inset:100% 0 auto;max-height:70dvh;padding:8px var(--x) 18px;background:var(--sheet);box-shadow:0 16px 24px -8px rgb(20 10 4/.35)}
+  .toc ol{display:none;position:absolute;inset:100% 0 auto;max-height:70dvh;padding:8px 20px 18px;background:var(--sheet);box-shadow:0 16px 24px -8px rgb(20 10 4/.35)}
   .toc[data-open=true] ol{display:block}
   .toc a{padding-block:8px}
   .doc :is(h2,h3,h4),.receipt{scroll-margin-top:64px}
@@ -258,5 +262,6 @@ progress::-moz-progress-bar{background:var(--accent)}
   .doc table{min-width:560px}
   .diagram .fit svg{max-width:none;width:max(100%,620px)}
 }
+@media print{#lake,.scene,.opening,.toc{display:none}.report{display:block}.page{box-shadow:none}}
 @media(max-width:380px){.btn{padding:0 12px}}
 @media(prefers-reduced-motion:reduce){:root{--t:0s}}

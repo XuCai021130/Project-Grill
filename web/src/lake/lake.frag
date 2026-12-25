@@ -5,7 +5,7 @@ uniform float P,T,S,E;     // 每页面像素对应的画布像素；时间；�
 uniform vec4 K;            // 杯口 x,y；灯 x,y
 uniform vec2 F;            // 两根窗框的 x
 uniform float V;           // 1：左上角有标题，背后铺一层薄云；0：没有
-const float HZ=.655;       // 水平线在窗户高度里的位置
+uniform vec2 H;            // 水平线在窗户高度里的位置；水波轻重（读报告时放轻）
 
 float h1(float n){return fract(sin(n*12.9898)*43758.5453);}
 float h2(vec2 p){vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
@@ -19,8 +19,9 @@ float pf(float a,float b,float c){return S<1.?mix(a,b,S):mix(b,c,S-1.);}
 #define C(r,g,b) (vec3(r,g,b)/255.)
 
 bool slim(){return R.x<1.2*E;}                                  // 手机：日月挪到右边，让开标题和窗框
-vec2 sunPos(){vec2 a=slim()?vec2(.30,.27):vec2(.02,.47),b=vec2(slim()?.30:.17,.178);return S<1.?mix(a,b,S):vec2(b.x,b.y-.45*(S-1.));}
-vec2 moonPos(){return vec2(slim()?.30:.12,(slim()?.25:.44)-.25*(2.-S));}
+vec2 inside(vec2 p){return H.x>.6?p:vec2(min(p.x,.3*R.x/E),min(p.y,H.x-.066));}   // 水平线抬高后天空变矮，日月往下收，别跑出窗户
+vec2 sunPos(){vec2 a=slim()?vec2(.30,.27):vec2(.02,.47),b=vec2(slim()?.30:.17,.178);return inside(S<1.?mix(a,b,S):vec2(b.x,b.y-.45*(S-1.)));}
+vec2 moonPos(){return inside(vec2(slim()?.30:.12,(slim()?.25:.44)-.25*(2.-S)));}
 
 vec3 sky(vec2 q){
   float y=max(q.y,0.);
@@ -81,7 +82,7 @@ vec3 lights(vec2 q,float n){
     float f=float(i),x=-1.25+f*.178+.13*(h1(f+3.)-.5),b=.35+.65*h1(f*3.+1.),y=.007+.018*h1(f+9.);
     vec3 c=mix(C(255,176,92),C(255,226,170),h1(f*7.));
     if(q.y>=0.){float r=length((q-vec2(x,y))*vec2(1.,1.));k+=c*b*(.0000105/(r*r+.0000075)*.5+exp(-r*75.)*.20);}
-    else{float d=-q.y,dx=q.x-x+n*.012*(.3+d*8.);k+=c*b*exp(-abs(dx)*(230.-380.*d))*exp(-d*(6.+5.*h1(f)))*(.25+.75*smoothstep(-.35,.45,n))*.62;}
+    else{float d=-q.y,dx=q.x-x+n*.012*(.3+d*8.);k+=c*b*exp(-abs(dx)*max(90.,230.-380.*d))*exp(-d*(6.+5.*h1(f)))*(.25+.75*smoothstep(-.35,.45,n))*.62;}
   }
   return k*on;
 }
@@ -89,7 +90,7 @@ vec3 water(vec2 q,float px){
   float d=-q.y,z=1./(d+.022);
   vec2 w=vec2(q.x*z,z*3.2);
   float a=n2(vec2(w.x*1.7+T*.10,w.y*3.1+T*.45)),b=n2(vec2(w.x*4.3-T*.16,w.y*7.3-T*.6)),c=n2(vec2(w.x*10.+T*.2,w.y*15.+T*.9));
-  float n=(a+.55*b+.28*c)-.915;n*=smoothstep(0.,.045,d);
+  float n=(a+.55*b+.28*c)-.915;n*=smoothstep(0.,.045,d)*H.y;
   vec2 r=vec2(q.x+n*.010,d*1.04+n*d*.62+.001);
   vec3 k=land(r,px+.004+d*.03);
   k=mix(pal(C(92,128,130),C(66,52,76),C(6,14,24)),k,pf(.80,.86,.84)-d*pf(.9,.75,.9));
@@ -97,7 +98,7 @@ vec3 water(vec2 q,float px){
   float br=smoothstep(.50,.78,fbm(vec2(q.x*1.6+T*.01,d*34.)))*smoothstep(.0,.03,d)*(1.-smoothstep(.10,.30,d));
   k=mix(k,pal(C(236,241,237),C(255,196,150),C(54,86,108)),br*pf(.42,.34,.26));
   // 日光、月光在水上碎开
-  float wd=.022+d*.42,sp=smoothstep(pf(.60,.50,.55),.92,.55*b+.45*c+.22*a);
+  float wd=.022+d*.42,sp=smoothstep(pf(.60,.50,.55),.92,.55*b+.45*c+.22*a)*(1.-smoothstep(.34,.58,d));   // 近处波纹很大，碎光会糊成一团，收掉
   vec2 s=sunPos();float gx=q.x-s.x;
   k+=(1.-smoothstep(1.,1.35,S))*pal(C(255,252,240),C(255,178,96),C(0,0,0))*(exp(-gx*gx/(wd*wd))*(sp*pf(.55,1.15,0.)+pf(.03,.16,0.)));
   gx=q.x-moonPos().x;wd*=.62;
@@ -128,7 +129,7 @@ vec3 wood(vec2 f,vec2 q){
 }
 void main(){
   vec2 f=vec2(gl_FragCoord.x,R.y*P-gl_FragCoord.y)/P;             // 页面坐标，左上角为原点
-  vec2 q=vec2(f.x-.5*R.x,HZ*E-f.y)/E;float px=1./(E*P);
+  vec2 q=vec2(f.x-.5*R.x,H.x*E-f.y)/E;float px=1./(E*P);
   vec3 k;
   if(f.y>E)k=wood(f,q);
   else{

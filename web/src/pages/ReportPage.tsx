@@ -28,9 +28,11 @@ export function ReportPage() {
   return (
     <PaperPage wide back={{ to: '/', text: '所有项目' }}>
       {failed ? (
-        failed instanceof ApiError && failed.status === 404 ? <ErrorText>{message(failed)}</ErrorText>
-          : <LoadError text={message(failed)} retry={() => setTries(tries + 1)} />
-      ) : project && <Reports key={id} project={project} />}
+        <div className="page column">
+          {failed instanceof ApiError && failed.status === 404 ? <ErrorText>{message(failed)}</ErrorText>
+            : <LoadError text={message(failed)} retry={() => setTries(tries + 1)} />}
+        </div>
+      ) : project ? <Reports key={id} project={project} /> : <div className="page column" />}
     </PaperPage>
   )
 }
@@ -65,7 +67,7 @@ function Reports({ project }: { project: Project }) {
   const answers = useMemo(() => new Map(state?.confirmed.map((c) => [c.question, c.answer])), [state?.confirmed])
   const marks = useMemo(() => ({ todos, answers, open: setEditing }), [todos, answers])
 
-  if (!state) return <div className="column"><ProjectHead id={project.id} name={project.name} />{error && <div className="mt-8"><LoadError text={error} retry={refresh} /></div>}</div>
+  if (!state) return <div className="page column"><ProjectHead id={project.id} name={project.name} />{error && <div className="mt-8"><LoadError text={error} retry={refresh} /></div>}</div>
 
   async function start(kinds?: Kind[]) {
     setAsking(false)
@@ -109,9 +111,9 @@ function Reports({ project }: { project: Project }) {
 
   return (
     <Todos value={marks}>
-      <div className={nothing ? 'column' : 'report'}>
+      <div className={nothing ? undefined : 'report'}>
         {!nothing && <Toc items={toc} />}
-        <div className="doc-column">
+        <div className={nothing ? 'page column' : 'page'}>
           <ProjectHead id={project.id} name={project.name} />
           <div className="mt-6 grid gap-4">
             {status}

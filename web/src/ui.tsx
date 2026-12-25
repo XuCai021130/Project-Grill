@@ -2,17 +2,19 @@ import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { TimeSwitch } from './lake/Lake'
 
-/** 除首页以外的页面：顶上一条窗景，下面是纸。 */
+/** 除首页以外的页面：湖景固定在背后，纸从上面滚过去。wide 的页面自己摆几张纸（.page）。 */
 export function PaperPage({ back, wide, children }: { back: { to: string; text: string }; wide?: boolean; children: ReactNode }) {
   return (
     <>
-      <header className="strip" data-lake="area">
+      <div className="scene" data-lake="area" aria-hidden="true">
         <i className="frame top" />
+        <i className="horizon" data-lake="horizon" />
+      </div>
+      <header className="opening">
         <Link className="back" to={back.to}>← {back.text}</Link>
         <TimeSwitch />
-        <div className="sill" data-lake="edge" />
       </header>
-      <main className={wide ? 'paper wide' : 'paper'}>{children}</main>
+      <main className="paper">{wide ? children : <div className="page column">{children}</div>}</main>
     </>
   )
 }
