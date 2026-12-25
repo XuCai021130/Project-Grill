@@ -1,0 +1,137 @@
+@import 'tailwindcss';
+
+@theme inline {
+  --font-sans: var(--hei);
+  --font-serif: var(--song);
+  --color-sheet: var(--sheet);
+  --color-ink: var(--ink);
+  --color-ink2: var(--ink2);
+  --color-hair: var(--hair);
+  --color-accent: var(--accent);
+  --color-warn: var(--warn);
+}
+
+/* 颜色：三个时段只换这一组。注册成颜色类型，切换时才能平滑过渡。 */
+@property --lit{syntax:"<number>";inherits:true;initial-value:0}
+@property --title{syntax:"<color>";inherits:true;initial-value:#1f3238}
+@property --title2{syntax:"<color>";inherits:true;initial-value:#2f474e}
+@property --sheet{syntax:"<color>";inherits:true;initial-value:#fdfcf8}
+@property --ink{syntax:"<color>";inherits:true;initial-value:#22292a}
+@property --ink2{syntax:"<color>";inherits:true;initial-value:#566061}
+@property --hair{syntax:"<color>";inherits:true;initial-value:#d9dcd6}
+@property --accent{syntax:"<color>";inherits:true;initial-value:#1d5a5c}
+@property --onaccent{syntax:"<color>";inherits:true;initial-value:#ffffff}
+@property --bar{syntax:"<color>";inherits:true;initial-value:#f6f8f5}
+@property --metal{syntax:"<color>";inherits:true;initial-value:#2e302e}
+@property --metal2{syntax:"<color>";inherits:true;initial-value:#6d7674}
+@property --wood1{syntax:"<color>";inherits:true;initial-value:#33251c}
+@property --wood2{syntax:"<color>";inherits:true;initial-value:#a58d78}
+@property --cup1{syntax:"<color>";inherits:true;initial-value:#c9cfca}
+@property --cup2{syntax:"<color>";inherits:true;initial-value:#8d9793}
+@property --cup3{syntax:"<color>";inherits:true;initial-value:#ffffff}
+@property --warn{syntax:"<color>";inherits:true;initial-value:#a3341f}
+@property --field{syntax:"<color>";inherits:true;initial-value:#ffffff}
+:root{
+  --hei:"Noto Sans SC","PingFang SC","Microsoft YaHei",sans-serif;
+  --song:"Noto Serif SC","Source Han Serif SC","Songti SC","STSong","SimSun",serif;
+  --x:clamp(20px,4.6vw,72px);
+  --t:2.4s;
+  color-scheme:light;
+  transition:--lit var(--t),--title var(--t),--title2 var(--t),--sheet var(--t),--ink var(--t),--ink2 var(--t),--hair var(--t),--accent var(--t),--onaccent var(--t),--bar var(--t),--metal var(--t),--metal2 var(--t),--wood1 var(--t),--wood2 var(--t),--cup1 var(--t),--cup2 var(--t),--cup3 var(--t),--warn var(--t),--field var(--t);
+}
+:root[data-t=dusk]{
+  --lit:.75;--title:#fff3e2;--title2:#fff0de;--sheet:#fbf1e4;--ink:#2d211d;--ink2:#6b5548;--hair:#e4d2bf;--accent:#9a4524;--onaccent:#fff;--bar:#fbf1e4;--field:#fffaf2;
+  --metal:#231c1f;--metal2:#a8725a;--wood1:#1f1413;--wood2:#e08a55;--cup1:#8f6f66;--cup2:#4a383c;--cup3:#ffc48e;
+}
+:root[data-t=night]{
+  color-scheme:dark;
+  --lit:1;--title:#f6ead6;--title2:#d8d0c2;--sheet:#25211e;--ink:#f3e8d5;--ink2:#bcae9a;--hair:#453d36;--accent:#e3aa62;--onaccent:#2a1c0c;--bar:#25211e;--warn:#f2a48c;--field:#2e2925;
+  --metal:#0d0f12;--metal2:#4d4436;--wood1:#120d0b;--wood2:#a06f3e;--cup1:#b39674;--cup2:#4b3d32;--cup3:#ffdca4;
+}
+
+body{color:var(--ink);background:var(--sheet);font:16px/1.75 var(--hei)}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:4px}
+#root{position:relative;min-height:100dvh;overflow-x:clip}
+
+/* 画布只有一个，铺在所有页面最底下；页面用 data-lake 标出窗户多大、桌沿在哪 */
+#lake{position:absolute;top:0;left:0;display:block;pointer-events:none}
+
+/* ---------- 首页和登录：整屏湖景 ---------- */
+.cafe{position:relative;min-height:100dvh;display:flex;flex-direction:column}
+.view{position:relative;flex:1;min-height:330px;padding:44px var(--x) 0;overflow:clip}
+.brand{position:relative;z-index:3;color:var(--title);max-width:30em}
+.brand h1{font:600 clamp(34px,4.1vw,60px)/1.25 var(--song);letter-spacing:.03em}
+.brand p{margin-top:10px;font-size:18px;color:var(--title2)}
+.frame{position:absolute;top:0;bottom:0;width:11px;background:linear-gradient(90deg,var(--metal2),var(--metal) 2px 9px,color-mix(in srgb,var(--metal2) 60%,var(--metal)))}
+.frame.top{left:0;right:0;width:auto;bottom:auto;height:12px;background:linear-gradient(var(--metal) 9px,var(--metal2))}
+.f1{left:37%}.f2{left:76%}
+.lamp{position:absolute;z-index:2;top:0;left:65%;width:clamp(96px,min(12vw,17.5vh),178px);transform:translateX(-50%);pointer-events:none}
+.lamp svg{position:relative;z-index:1;display:block;width:100%;overflow:visible}
+.halo{position:absolute;left:50%;bottom:0;width:520%;aspect-ratio:1;transform:translate(-50%,50%);opacity:var(--lit);mix-blend-mode:screen;
+  background:radial-gradient(closest-side,rgb(255 190 110/.50),rgb(255 165 80/.17) 32%,rgb(255 150 70/.05) 62%,transparent)}
+.chair{position:absolute;z-index:1;left:65%;bottom:0;width:clamp(130px,23vh,216px);transform:translateX(-50%);pointer-events:none}
+.chair svg{display:block;width:100%}
+
+.time{position:absolute;z-index:4;top:36px;right:var(--x);display:flex;align-items:center;padding:4px;border-radius:8px;background:color-mix(in srgb,var(--bar) 90%,transparent)}
+.time button{padding:0 13px;height:34px;border-radius:5px;font-size:14.5px;color:var(--ink2);white-space:nowrap}
+.time button:hover{color:var(--ink)}
+.time [aria-pressed=true]{background:var(--accent);color:var(--onaccent);font-weight:500}
+
+.desk{position:relative;z-index:2;padding:46px var(--x) 34px;display:grid;grid-template-columns:minmax(0,1fr) clamp(170px,20vw,300px);gap:24px}
+.sheets{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);gap:20px;max-width:1000px}
+.sheet{background:var(--sheet);border-radius:5px;padding:22px 26px 24px;display:flex;flex-direction:column;box-shadow:0 1px 1px rgb(0 0 0/.18),0 14px 30px -6px rgb(20 10 4/.42),inset 0 0 0 1px rgb(255 214 160/calc(var(--lit)*.09))}
+.sheet h2{font:600 23px/1.4 var(--song);overflow-wrap:anywhere}
+.do{margin-top:auto;padding-top:18px;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.cup{position:absolute;z-index:1;right:calc(var(--x) + 1vw);top:-34px;width:clamp(130px,13vw,190px);pointer-events:none}
+.cup svg{display:block;width:100%;overflow:visible}
+.foot{grid-column:1/-1;display:flex;gap:18px;font-size:14px;color:#f1e4d2}
+.foot button:hover{text-decoration:underline;text-underline-offset:4px}
+
+/* ---------- 其他页面：顶上一条窗景，下面是纸 ---------- */
+.strip{position:relative;height:162px;overflow:clip}
+.strip .time{top:auto;bottom:34px}
+.back{position:absolute;z-index:4;left:var(--x);bottom:34px;height:42px;display:flex;align-items:center;padding:0 16px;border-radius:8px;font-size:14.5px;color:var(--ink);background:color-mix(in srgb,var(--bar) 90%,transparent)}
+.back:hover{color:var(--accent)}
+.sill{position:absolute;inset:auto 0 0;height:12px}
+.paper{position:relative;max-width:808px;margin:0 auto;padding:44px 24px 96px}
+.paper h1{font:600 34px/1.35 var(--song);overflow-wrap:anywhere}
+.paper h2{font:600 22px/1.4 var(--song)}
+
+/* ---------- 按钮和输入框 ---------- */
+.btn{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 20px;border-radius:6px;font-weight:500;white-space:nowrap;color:var(--ink);border:1px solid color-mix(in srgb,var(--ink2) 55%,transparent)}
+.btn:hover{border-color:var(--ink)}
+.btn.main{background:var(--accent);border-color:var(--accent);color:var(--onaccent)}.btn.main:hover{filter:brightness(1.1)}
+.btn.danger{color:var(--warn);border-color:var(--warn)}
+.btn:disabled{opacity:.6;cursor:default}
+.input{display:block;width:100%;min-height:46px;padding:9px 14px;border-radius:6px;background:var(--field);color:var(--ink);border:1px solid color-mix(in srgb,var(--ink2) 60%,transparent)}
+.input:focus-visible{outline-offset:0;border-color:var(--accent)}
+.input::placeholder{color:var(--ink2);opacity:.85}
+textarea.input{line-height:1.8;resize:vertical}
+
+/* 浏览器画不了湖面时，用静态的天色和桌面顶上 */
+.flat #lake{display:none}
+.flat .view,.flat .strip{background:linear-gradient(#8fb3c4,#eef0e6 65%,#8fabae 65.3%,#6f9093)}
+.flat .desk{background:linear-gradient(#a08c7b,#5e4636 60%)}
+.flat[data-t=dusk] :is(.view,.strip){background:linear-gradient(#3d4a74,#8e627c 32%,#f0966c 54%,#ffcd8e 65%,#a8697a 65.3%,#54426a)}
+.flat[data-t=dusk] .desk{background:linear-gradient(#a8693f,#45291d 60%)}
+.flat[data-t=night] :is(.view,.strip){background:linear-gradient(#060d1c,#1b334a 54%,#2e4c60 65%,#16293b 65.3%,#0a1524)}
+.flat[data-t=night] .desk{background:linear-gradient(#5d4129,#2a1b13 60%)}
+
+@media(max-width:1099px){.desk{grid-template-columns:minmax(0,1fr) 120px}.cup{width:112px;right:var(--x);top:-22px}.lamp,.chair{left:52%}}
+@media(max-width:799px){
+  .view{padding-top:78px;min-height:364px}
+  .view .time{top:22px;left:var(--x);right:auto}
+  .time button{height:38px;padding:0 10px}
+  .f1{left:61%}.f2{display:none}
+  .lamp{left:84%;top:-22px;width:80px}.chair{left:84%;width:108px}
+  .brand p{font-size:16px;max-width:12.5em;text-wrap:balance}
+  .desk{grid-template-columns:minmax(0,1fr);padding-top:32px;padding-bottom:26px}.sheets{grid-template-columns:minmax(0,1fr);gap:14px}
+  .sheet{padding:18px 20px 20px}.btn{padding:0 15px}.do{gap:8px}
+  .cup{display:none}
+  .strip{height:176px}
+  .strip .time{bottom:24px;right:20px}.back{bottom:auto;top:24px;height:44px}
+  .paper{padding-top:32px}.paper h1{font-size:28px}
+}
+@media(max-width:380px){.btn{padding:0 12px}}
+@media(prefers-reduced-motion:reduce){:root{--t:0s}}

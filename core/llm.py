@@ -10,11 +10,9 @@ import time
 from dataclasses import dataclass
 from typing import Any, Iterator
 
-from openai import OpenAI, Timeout
-
 # 连续这么多秒收不到任何数据就算超时（流式输出时，只要还在出字就不会触发）。
 # SDK 默认要等 10 分钟，服务端卡住时用户只能干等。超时后 SDK 会自动重试一次。
-TIMEOUT = Timeout(45.0, connect=10.0)
+TIMEOUT_S, CONNECT_TIMEOUT_S = 45.0, 10.0
 
 
 def est_tokens(text: str) -> int:
@@ -60,8 +58,9 @@ class LLM:
                  enable_thinking: bool | None = None):
         if not api_key:
             raise ValueError("缺少 OPENAI_API_KEY，请在 .env 中配置。")
+        from openai import OpenAI, Timeout   # 加载它要两三秒，用到模型时再加载，启动能快一半
         self.client = OpenAI(api_key=api_key, base_url=base_url or None,
-                             timeout=TIMEOUT, max_retries=1)
+                             timeout=Timeout(TIMEOUT_S, connect=CONNECT_TIMEOUT_S), max_retries=1)
         self.model = model
         self.temperature = temperature
         # None = 不传这个参数。它是千问等模型特有的，别的平台可能会因为不认识而报错

@@ -1,0 +1,7 @@
+<svg viewBox="0 -3 200 168" aria-hidden="true">
+    <defs><linearGradient id="bent" x2="0" y2="1"><stop style="stop-color:var(--wood2)"/><stop offset=".55" style="stop-color:color-mix(in srgb,var(--wood2) 45%,var(--wood1))"/><stop offset="1" style="stop-color:var(--wood1)"/></linearGradient></defs>
+    <g fill="none" stroke-linecap="round">
+      <g style="stroke:var(--wood1)"><path stroke-width="11" d="M38 190C34 130 14 92 26 52 37 18 68 7 100 7s63 11 74 45c12 40-8 78-12 138"/><path stroke-width="8.500" d="M70 190C68 140 52 108 60 78c6-22 22-31 40-31s34 9 40 31c8 30-8 62-10 112"/></g>
+      <g stroke="url(#bent)"><path stroke-width="2.200" d="M33.500 190C30 132 9.500 92 22 50.500 33.500 14.500 66 3 100 3s66.500 11.500 78 47.500C190.500 92 170 132 166.500 190"/><path stroke-width="1.800" d="M66.800 190C65 142 48.500 108 57 77c6.500-23 23.500-33 43-33s36.500 10 43 33c8.500 31-8 65-9.800 113"/></g>
+    </g>
+  </svg>

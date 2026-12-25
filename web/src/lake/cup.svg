@@ -1,0 +1,14 @@
+<svg viewBox="0 0 200 170" aria-hidden="true">
+    <defs>
+      <linearGradient id="body"><stop style="stop-color:var(--cup3)"/><stop offset=".10" style="stop-color:var(--cup1)"/><stop offset=".48" style="stop-color:var(--cup2)"/><stop offset=".88" style="stop-color:var(--cup1)"/><stop offset="1" style="stop-color:var(--cup3)"/></linearGradient>
+      <linearGradient id="sauce" x2="0" y2="1"><stop style="stop-color:var(--cup3)"/><stop offset=".45" style="stop-color:var(--cup1)"/><stop offset="1" style="stop-color:var(--cup2)"/></linearGradient>
+      <linearGradient id="cof" x2="0" y2="1"><stop stop-color="#1c0f08"/><stop offset="1" stop-color="#5b3820"/></linearGradient>
+      <radialGradient id="shade"><stop stop-color="#0c0502" stop-opacity=".62"/><stop offset=".6" stop-color="#0c0502" stop-opacity=".3"/><stop offset="1" stop-color="#0c0502" stop-opacity="0"/></radialGradient>
+    </defs>
+    <ellipse cx="90" cy="146" rx="116" ry="27" fill="url(#shade)"/>
+    <ellipse cx="88" cy="128" rx="80" ry="17" style="fill:var(--cup2)"/><ellipse cx="88" cy="125" rx="80" ry="16.500" fill="url(#sauce)"/><ellipse cx="88" cy="126" rx="50" ry="9.500" style="fill:var(--cup2)" opacity=".75"/>
+    <path d="M139 62c26-9 40 3 34 21-5 15-24 24-44 22" fill="none" style="stroke:var(--cup2)" stroke-width="9.500" stroke-linecap="round"/>
+    <path d="M141 58.500c27-9 42 5 36 24" fill="none" style="stroke:var(--cup3)" stroke-width="2" stroke-linecap="round" opacity=".8"/>
+    <path d="M32 46c1 44 14 78 36 82 12 2 28 2 40 0 22-4 35-38 36-82z" fill="url(#body)"/>
+    <ellipse cx="88" cy="46" rx="56" ry="12.500" style="fill:var(--cup3)"/><ellipse cx="88" cy="47" rx="52.500" ry="10.500" style="fill:var(--cup2)"/><ellipse cx="88" cy="49.500" rx="49" ry="8" fill="url(#cof)"/>
+  </svg>

@@ -56,6 +56,29 @@ streamlit run app.py
 python tests/test_offline.py
 ```
 
+### 新界面（开发中）
+
+正在用 FastAPI + React 重做界面，做完后会替换上面的 Streamlit 页面。目前能登录、保存项目、上传文件、修改和删除项目；生成报告和模拟面试还在 Streamlit 页面里。
+
+需要先装好 Node.js 22.12 或更新的版本。在 `.env` 里填好 `ADMIN_USERNAME` 和 `ADMIN_PASSWORD`（密码自己定，留空就不能登录），然后：
+
+```bash
+pip install -r requirements.txt
+cd web
+npm install
+npm run build
+cd ..
+python -m server          # 启动后会自动打开浏览器
+```
+
+页面只有本机能访问。项目和登录记录存在 `data/grill.db`，不会提交到 git。
+
+验证新界面的后端：
+
+```bash
+python tests/test_server.py
+```
+
 配置示例（阿里云百炼，或其他兼容 OpenAI 接口的服务）：
 
 ```dotenv
@@ -91,7 +114,10 @@ core/target.py         求职目标：岗位 + JD，读 JD 的规则与防编造
 core/reports.py        同时生成三份报告，边写边输出，合并成 .md
 core/cards.py          八股卡片：从流式输出里一张张拆出来，写坏的跳过
 core/interviewer.py    模拟面试：多轮对话，解析点评、追问和分数，生成小结
+server/                新界面的后端：登录、项目的保存和修改（FastAPI + SQLite）
+web/                   新界面的前端（React + Vite + Tailwind）
 tests/test_offline.py  离线测试，用 FakeLLM 跑通整个流程
+tests/test_server.py   后端测试：登录、项目增删改查、坏文件
 sample/demo-app/       测试用的样例项目（FastAPI 二手交易平台）
 ```
 
@@ -99,7 +125,7 @@ sample/demo-app/       测试用的样例项目（FastAPI 二手交易平台）
 
 第一版有意没做这些：
 
-- PDF、Word 等复杂排版的文档；git 提交历史；登录和数据保存
+- PDF、Word 等复杂排版的文档；git 提交历史；多个账号（新界面目前只有一个管理员账号）
 - 网页自动填表（不在这个项目的范围内）
 - 架构图在页面上会直接画出来；下载的 `.md` 里是 Mermaid 代码，要用支持 Mermaid 的编辑器打开，或者粘到 mermaid.live 查看
 - 模拟面试只有一位面试官，不支持语音

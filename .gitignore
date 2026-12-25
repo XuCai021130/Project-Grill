@@ -2,3 +2,10 @@
 __pycache__/
 *.pyc
 .venv/
+
+# 登录和项目数据，只留在自己电脑上
+/data/
+
+# 前端依赖和打包结果
+web/node_modules/
+web/dist/

@@ -1,0 +1,13 @@
+<svg viewBox="0 0 180 214">
+      <defs>
+        <linearGradient id="dome"><stop style="stop-color:var(--metal2)"/><stop offset=".09" style="stop-color:var(--metal)"/><stop offset=".5" style="stop-color:color-mix(in srgb,var(--metal2) 28%,var(--metal))"/><stop offset=".9" style="stop-color:var(--metal)"/><stop offset="1" style="stop-color:var(--metal2)"/></linearGradient>
+        <radialGradient id="bulb" cx=".5" cy=".42" r=".62"><stop stop-color="#fffbe9"/><stop offset=".28" stop-color="#ffe3a3"/><stop offset="1" stop-color="#e79a4a"/></radialGradient>
+      </defs>
+      <path d="M90-60V122" style="stroke:var(--metal)" stroke-width="2.4"/>
+      <path d="M81 118h18l3 15H78z" style="fill:var(--metal)"/>
+      <path d="M6 196c2-40 34-66 84-66s82 26 84 66z" fill="url(#dome)"/>
+      <ellipse cx="90" cy="196" rx="84" ry="13" style="fill:var(--metal)"/>
+      <ellipse cx="90" cy="196.500" rx="79" ry="10.500" style="fill:color-mix(in srgb,var(--metal2) 55%,var(--metal))"/>
+      <ellipse cx="90" cy="196.500" rx="79" ry="10.500" fill="url(#bulb)" style="opacity:var(--lit)"/>
+      <ellipse cx="90" cy="195" rx="17" ry="6.500" fill="#fffdf2" style="opacity:var(--lit)"/>
+    </svg>

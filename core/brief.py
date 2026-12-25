@@ -96,7 +96,7 @@ def guess_project_name(text: str) -> str:
     return UNNAMED
 
 
-def _decode(data: bytes) -> str:
+def decode_text(data: bytes) -> str:
     for enc in ("utf-8-sig", "gbk"):
         try:
             return data.decode(enc)
@@ -113,7 +113,7 @@ def direct_brief(docs: list[tuple[str, bytes]], pasted: str, user_note: str,
         parts.append(pasted.strip())
         names.append(PASTED_NAME)
     for name, data in docs:
-        text = _decode(data).strip()
+        text = decode_text(data).strip()
         if text:
             parts.append(f"（以下来自文档 {name}）\n{text}" if parts or len(docs) > 1 else text)
             names.append(name)
@@ -151,7 +151,7 @@ def _fallback_summary(rel: str, reason: str) -> dict:
 def _read_source(path: str) -> str | None:
     try:
         with open(path, "rb") as fh:
-            return _decode(fh.read(300_000))
+            return decode_text(fh.read(300_000))
     except OSError:
         return None
 
